@@ -3266,11 +3266,36 @@
     { key: 'shift2', label: '2-й админ / старший 13:00–22:00', start: '13:00', end: '22:00' },
     { key: 'shift3', label: 'Старший админ 13:00–22:00', start: '13:00', end: '22:00', senior: true },
   ];
-  function shiftDefsForDate(dateStr){ return (dateStr && dateStr >= FULLDAY_FROM) ? adminShiftDefsFor(dateStr) : SHIFT_DEFS_OLD; }
-  function shiftDefFor(dateStr, key){ return shiftDefsForDate(dateStr).find(x=>x.key===key); }
+  // доп. админы на смене: ключи xa<id> в state.hostessShifts[дата], время и оплата задаются в самой записи
+  function isExtraShiftKey(k){ return /^xa/.test(String(k||'')); }
+  function extraShiftDef(key, entry){
+    const base = SHIFT_DEFS_FULL[0];
+    const st = (entry && typeof entry === 'object' && entry.start) || base.start;
+    const en = (entry && typeof entry === 'object' && entry.end) || base.end;
+    return { key, label: `Доп. админ ${st}–${en}`, start: st, end: en, extra: true };
+  }
+  function shiftBaseDefsForDate(dateStr){ return (dateStr && dateStr >= FULLDAY_FROM) ? adminShiftDefsFor(dateStr) : SHIFT_DEFS_OLD; }
+  function shiftDefsForDate(dateStr){
+    const base = shiftBaseDefsForDate(dateStr);
+    const day = dateStr && (state.hostessShifts||{})[dateStr];
+    if(!day) return base;
+    const extras = Object.keys(day).filter(isExtraShiftKey).sort().map(k=> extraShiftDef(k, day[k]));
+    return extras.length ? base.concat(extras) : base;
+  }
+  function shiftDefFor(dateStr, key){ return shiftDefsForDate(dateStr).find(x=>x.key===key) || (isExtraShiftKey(key) ? extraShiftDef(key, null) : undefined); }
+  function newExtraShiftKey(){ return 'xa' + Date.now().toString(36) + Math.random().toString(36).slice(2,5); }
+  // ручная оплата за смену (если указана — заменяет расчёт)
+  function shiftManualPay(rawEntry){
+    if(!rawEntry || typeof rawEntry !== 'object') return null;
+    if(rawEntry.pay === undefined || rawEntry.pay === null || rawEntry.pay === '') return null;
+    const n = Number(rawEntry.pay); return isFinite(n) && n >= 0 ? n : null;
+  }
   // оплата одной смены: до ноября — ставка за смену + переработка; с ноября — только переработка
   // (оклад 40 000 ₽ считается отдельно, по половинам месяца), старший админ в приложении не считается
   function hostessShiftPay(dateStr, rawEntry, def, rate){
+    const _man = shiftManualPay(rawEntry);
+    if(_man !== null) return Math.round(_man);
+    if(def && def.extra) return 0;
     const extra = shiftExtraHours(rawEntry, def);
     if(dateStr < FULLDAY_FROM) return rate + extra*HOSTESS_EXTRA_HOUR_RATE;
     const en = normalizeShiftEntry(rawEntry, def);
@@ -3290,6 +3315,7 @@
       shiftDefsForDate(ds).forEach(def=>{
         const v2 = ds >= ADMIN_PAY_V2_FROM;
         if(def.senior && !v2) return;
+        if(def.extra || shiftManualPay(day[def.key]) !== null) return; // доп. админ / ручная оплата — оклад не начисляется
         const en = normalizeShiftEntry(day[def.key], def);
         if(!en || !en.name || !en.name.trim()) return;
         const n = en.name.trim();
@@ -4247,7 +4273,7 @@
     assistant: ['partners','calendar','adminshift','reference','certificates','book','cashbox','reference','prep','marketing','masters','host','analytics'],
     admin: ['calendar','adminshift','reference','prep','cashbox','book','procurement','certificates','masters','reference','marketing','host','analytics'],
     marketer: ['marketing','calendar','masters','reference','planprogress','analytics','certificates','host'],
-    owner: ['calendar','summary','adminshift','reference','analytics','book','cashbox','certificates','procurement','marketing','prep','reference','host','masters'],
+    owner: ['calendar','summary','feedback','adminshift','reference','analytics','book','cashbox','certificates','procurement','marketing','prep','reference','host','masters'],
     smm: ['marketing','masters','reportsfeed','calendar','host'],
   };
   const DEFAULT_ROLE_CODES = { hostess:'1111', master:'2222', manager:'3333', marketer:'6666', smm:'7777', assistant:'4444', admin:'5555', owner:'0000' };
@@ -4315,6 +4341,7 @@
     if(view==='calendar' || view==='host' || view==='today' || view==='masters') return true;
     if(view==='bizsettings') return role === 'owner';
     if(view==='summary') return role === 'owner'; // остальным — вручную через «Настройки доступа»
+    if(view==='feedback') return role === 'owner'; // 🗣 обратная связь с сотрудниками — личные записи руководителя
     if(view==='certificates') return roleCanAccessCertificatesView(role);
     if(view==='marketing') return roleCanAccessManagersTab(role) || role === 'smm';
     if(view==='book') return roleCanAccessBook(role);
@@ -7127,6 +7154,18 @@
       state._eventTypesBaseline = JSON.parse(JSON.stringify(finalArr));
     }, x=>normName(x.name));
   }
+  // «ведущий не ведёт этот МК» прямо из мероприятия: добавить человека в ведущие этого МК в «📚 Каталоге МК»
+  async function ecAddHostToTitle(title, host){
+    const t = normName(title), h = String(host||'').trim();
+    if(!t || !h) return false;
+    if(!state.eventCatalog || !state.eventCatalog.length) state.eventCatalog = eventCatalogList().map(c=>({...c, hosts:[...(c.hosts||[])]}));
+    const c = state.eventCatalog.find(x=> normName(x.title) === t);
+    if(!c) return false;
+    c.hosts = [...(c.hosts||[])];
+    if(!c.hosts.some(x=> normName(x) === normName(h))) c.hosts.push(h);
+    await saveEventCatalog();
+    return true;
+  }
   async function saveEventCatalog(){
     await saveCollectionMerged('event-catalog', state.eventCatalog, state._eventCatalogBaseline, (finalArr)=>{
       state.eventCatalog = finalArr;
@@ -9053,6 +9092,8 @@
       html += renderReportsFeedView();
     } else if(state.view === 'summary'){
       html += renderSummaryView();
+    } else if(state.view === 'feedback'){
+      html += renderFeedbackView();
     } else if(state.view === 'masters'){
       html += renderMastersScheduleView();
     } else if(state.view === 'bizsettings'){
@@ -9083,6 +9124,7 @@
     else if(state.view === 'cashbox'){ attachCashboxEvents(); }
     else if(state.view === 'reportsfeed'){ attachReportsFeedEvents(); }
     else if(state.view === 'summary'){ attachSummaryEvents(); }
+    else if(state.view === 'feedback'){ attachFeedbackEvents(); }
     else if(state.view === 'masters'){ attachMastersScheduleEvents(); }
     else if(state.view === 'bizsettings'){ attachBizSettingsEvents(); }
     else if(state.view === 'adminshift'){ attachAdminShiftEvents(); }
@@ -9864,6 +9906,11 @@
     if(canAccessView('summary')){
       const fri = parseDate(todayStr()).getDay() === 5;
       buttons.push({key:'summary', html: `<button data-view="summary" class="${state.view==='summary'?'active':''}">📊 Сводка${fri ? ' <span style="background:#C13584;color:#fff;border-radius:9px;padding:0 6px;font-size:11px;">планерка</span>' : ''}</button>`});
+    }
+    if(canAccessView('feedback')){
+      if(!state._fbLoaded && !state._fbLoading){ state._fbLoading = true; loadFeedback().then(()=>{ state._fbLoading = false; render(); }).catch(()=>{ state._fbLoading = false; }); }
+      const fbn = fbDueCount();
+      buttons.push({key:'feedback', html: `<button data-view="feedback" class="${state.view==='feedback'?'active':''}">🗣 Обратная связь${fbn ? ' <span style="background:var(--danger);color:#fff;border-radius:9px;padding:0 6px;font-size:11px;">'+fbn+'</span>' : ''}</button>`});
     }
     buttons.push({key:'reportsfeed', html: `<button data-view="reportsfeed" class="${state.view==='reportsfeed'?'active':''}">💬 Отчёты</button>`});
     // ручные доступы по должностям: убираем закрытые разделы и добавляем открытые вручную
@@ -21246,8 +21293,8 @@
     const slots = shiftDefsForDate(ds).map(def=>{
       const en = normalizeShiftEntry(day[def.key], def);
       const nm = en && en.name ? en.name : '';
-      return `<span style="white-space:nowrap;">${shortLabel[def.key] || ''}: <b${nm ? '' : ' style="color:var(--ink-soft);font-weight:400;"'}>${nm ? escapeHtml(nm) : '—'}</b>${canEdAdm ? ` <button type="button" class="btn btn-ghost" data-shedit="${escapeHtml(ds)}|${def.key}" title="${escapeHtml(def.label)}" style="padding:0 6px;font-size:11.5px;">✎</button>` : ''}</span>`;
-    }).join(' · ');
+      return `<span style="white-space:nowrap;">${def.extra ? 'доп. ' + def.start + '–' + def.end : (shortLabel[def.key] || '')}${shiftManualPay(day[def.key]) !== null ? ' 💰' : ''}: <b${nm ? '' : ' style="color:var(--ink-soft);font-weight:400;"'}>${nm ? escapeHtml(nm) : '—'}</b>${canEdAdm ? ` <button type="button" class="btn btn-ghost" data-shedit="${escapeHtml(ds)}|${def.key}" title="${escapeHtml(def.label)}" style="padding:0 6px;font-size:11.5px;">✎</button>` : ''}</span>`;
+    }).join(' · ') + (canEdAdm && ds >= FULLDAY_FROM ? ` <button type="button" class="btn btn-ghost" data-shedit="${escapeHtml(ds)}|xanew" title="Добавить ещё одного админа на этот день" style="padding:0 6px;font-size:11.5px;">＋ админ</button>` : '');
     return `<div class="ds-staff" style="font-size:12.5px;line-height:1.7;">
       <span>🧑 Админы: ${slots}${gap ? ` <span style="color:#b71c1c;font-weight:700;">⚠ нужно минимум 2 человека</span>` : ''}</span>
       · <span>🎨 Мастера: <b>${ms.length ? escapeHtml(mastersDutyText(ds)) : 'не назначены'}</b></span>${canEd ? ` <button type="button" class="btn btn-ghost" data-msedit="${escapeHtml(ds)}" style="padding:1px 8px;font-size:12px;">✎</button>` : ''}
@@ -21547,7 +21594,8 @@
     const _dsTimer = setInterval(()=>{ if(!dsApplyTime(overlay)) clearInterval(_dsTimer); }, 30000);
     attachDayOffHandlers(overlay, ds);
     overlay.querySelectorAll('[data-shedit]').forEach(b=> b.onclick = ()=>{
-      const [d, key] = b.dataset.shedit.split('|');
+      let [d, key] = b.dataset.shedit.split('|');
+      if(key === 'xanew') key = newExtraShiftKey();
       const raw = ((state.hostessShifts||{})[d] || {})[key];
       state.modal = {type:'quick-shift', shiftDate: d, shiftKey: key, rawEntry: raw}; render();
     });
@@ -34581,7 +34629,9 @@
           const text = full
             ? `${adminIsSenior(entry.name, sd)?'старший админ':'смена'} ${entry.start}–${entry.end}${_noCalc?' (без расчёта)':extraTxt}`
             : `смена ${entry.start}–${entry.end} · ${weekend?'выходной':'будни'} ${formatMoney(rate)}${extraTxt}`;
-          rows.push({date:dateStr, half:d<=15?'H1':'H2', text, pay: hostessShiftPay(dateStr, raw, sd, rate)});
+          const _manP = shiftManualPay(raw);
+          const _text = _manP !== null ? `${sd.extra ? 'доп. админ' : 'смена'} ${entry.start}–${entry.end} · оплата вручную` : (sd.extra ? `доп. админ ${entry.start}–${entry.end} · оплата не указана` : text);
+          rows.push({date:dateStr, half:d<=15?'H1':'H2', text: _text, pay: hostessShiftPay(dateStr, raw, sd, rate)});
         }
       });
       Object.entries(hostessDishesBonusesForDate(dateStr, dayShifts)).forEach(([n,b])=>{
@@ -35629,10 +35679,12 @@
     const entry = normalizeShiftEntry(rawEntry, shiftDef) || { name:'', start: shiftDef.start, end: shiftDef.end };
     const currentName = entry.name;
     const isCustom = currentName && !HOSTESS_LIST.includes(currentName);
+    const _isXa = !!(shiftDef && shiftDef.extra);
+    const _man = shiftManualPay(rawEntry);
     return `
       <div class="modal" style="max-width:380px;">
         <div class="modal-head">
-          <h3>Смена ${shiftDef ? shiftDef.label : ''}</h3>
+          <h3>${_isXa ? (rawEntry ? 'Доп. админ на смене' : '＋ Ещё админ на смену') : 'Смена ' + (shiftDef ? shiftDef.label : '')}</h3>
           <button class="modal-close">×</button>
         </div>
         <div class="modal-body">
@@ -35651,19 +35703,26 @@
           </div>
           <div class="row2">
             <div class="field">
-              <label>Фактическое начало</label>
+              <label>${_isXa ? 'Начало' : 'Фактическое начало'}</label>
               <input type="time" id="shift-actual-start" value="${entry.start}">
             </div>
             <div class="field">
-              <label>Фактическое окончание</label>
+              <label>${_isXa ? 'Окончание' : 'Фактическое окончание'}</label>
               <input type="time" id="shift-actual-end" value="${entry.end}">
             </div>
           </div>
-          <div style="font-size:12px;color:var(--ink-soft);">${shiftDef.senior && shiftDate < ADMIN_PAY_V2_FROM ? 'Старший админ: только отметка в графике, оплата здесь не считается. Время — для информации. ' : ''}Стандарт: ${shiftDef.start}–${shiftDef.end}. Если попросили выйти раньше или задержаться — переработка оплачивается по ${shiftDate >= ADMIN_PAY_V2_FROM ? formatMoney(ADMIN_EXTRA_RATE) + ' (админ) / ' + formatMoney(SENIOR_EXTRA_RATE) + ' (старший)' : formatMoney(HOSTESS_EXTRA_HOUR_RATE)}/час сверх обычной ставки за смену.</div>
+          <div class="field">
+            <label>💰 Оплата за эту смену вручную, ₽</label>
+            <input type="number" id="shift-manual-pay" min="0" step="50" inputmode="numeric" value="${_man !== null ? _man : ''}" placeholder="${_isXa ? 'например, 2500' : 'пусто — считать автоматически'}">
+            <div style="font-size:11.5px;color:var(--ink-soft);margin-top:3px;">${_isXa
+              ? 'Доп. админ не входит в обязательные смены: оклад за него не начисляется, в ЗП попадёт ровно эта сумма. Если пусто — 0 ₽.'
+              : 'Если указать сумму — она заменит расчёт по этой смене (переработка), и смена не даст оклад за половину месяца. Пусто — как обычно.'}</div>
+          </div>
+          <div style="font-size:12px;color:var(--ink-soft);${_isXa ? 'display:none;' : ''}">${shiftDef.senior && shiftDate < ADMIN_PAY_V2_FROM ? 'Старший админ: только отметка в графике, оплата здесь не считается. Время — для информации. ' : ''}Стандарт: ${shiftDef.start}–${shiftDef.end}. Если попросили выйти раньше или задержаться — переработка оплачивается по ${shiftDate >= ADMIN_PAY_V2_FROM ? formatMoney(ADMIN_EXTRA_RATE) + ' (админ) / ' + formatMoney(SENIOR_EXTRA_RATE) + ' (старший)' : formatMoney(HOSTESS_EXTRA_HOUR_RATE)}/час сверх обычной ставки за смену.</div>
           <div id="shift-extra-preview" style="font-size:13px;font-weight:600;color:var(--status-blue);"></div>
           <div style="font-size:11.5px;color:var(--ink-soft);">Это действие не требует кода доступа.</div>
           <div class="modal-actions">
-            <span></span>
+            ${_isXa && rawEntry ? `<button class="btn btn-ghost" id="shift-xa-del" style="color:var(--danger);">🗑 Убрать</button>` : '<span></span>'}
             <div style="display:flex;gap:8px;">
               <button class="btn btn-ghost" id="shift-cancel">Отмена</button>
               <button class="btn btn-primary" id="shift-save">Сохранить</button>
@@ -35687,8 +35746,11 @@
       customField.style.display = (selectEl.value === '__custom__') ? 'block' : 'none';
     };
 
+    const payInput = overlay.querySelector('#shift-manual-pay');
     const updatePreview = ()=>{
       const _nm = selectEl.value === '__custom__' ? ((overlay.querySelector('#shift-name-custom')||{}).value||'') : selectEl.value;
+      if(payInput && payInput.value !== ''){ previewEl.textContent = `ЗП за смену: ${formatMoney(Math.round(Number(payInput.value)||0))} (вручную)`; return; }
+      if(shiftDef.extra){ previewEl.textContent = ''; return; }
       const extra = (shiftDef.senior && shiftDate < ADMIN_PAY_V2_FROM) ? 0 : shiftExtraHours({ start: startInput.value, end: endInput.value }, shiftDef);
       const _r = adminExtraRate(shiftDate, _nm, shiftDef);
       previewEl.textContent = extra > 0
@@ -35697,7 +35759,15 @@
     };
     startInput.addEventListener('input', updatePreview);
     endInput.addEventListener('input', updatePreview);
+    if(payInput) payInput.addEventListener('input', updatePreview);
     updatePreview();
+    const xaDel = overlay.querySelector('#shift-xa-del');
+    if(xaDel) xaDel.onclick = async ()=>{
+      if(!confirm('Убрать доп. админа с этой смены?')) return;
+      if(state.hostessShifts[shiftDate]) delete state.hostessShifts[shiftDate][shiftKey];
+      await saveHostessShifts(); recordAction('Доп. админ убран со смены');
+      overlay.remove(); state.modal = {type:'day', date: shiftDate}; render();
+    };
 
     overlay.querySelector('#shift-cancel').onclick = ()=>{
       overlay.remove();
@@ -35719,7 +35789,10 @@
       }
       if(!state.hostessShifts[shiftDate]) state.hostessShifts[shiftDate] = {};
       if(name){
-        state.hostessShifts[shiftDate][shiftKey] = { name, start: startInput.value || shiftDef.start, end: endInput.value || shiftDef.end };
+        const _rec = { name, start: startInput.value || shiftDef.start, end: endInput.value || shiftDef.end };
+        if(shiftDef.extra && timeToMinutes(_rec.end) <= timeToMinutes(_rec.start)){ showToast('Окончание смены должно быть позже начала', 'error'); return; }
+        if(payInput && payInput.value !== ''){ const _p = Math.round(Number(payInput.value)); if(!isFinite(_p) || _p < 0){ showToast('Сумма оплаты указана неверно', 'error'); return; } _rec.pay = _p; }
+        state.hostessShifts[shiftDate][shiftKey] = _rec;
       } else {
         delete state.hostessShifts[shiftDate][shiftKey];
       }
@@ -40485,11 +40558,12 @@
           return `
             <div class="shift-row">
               <span class="shift-time">${s.label}</span>
-              <span class="shift-name ${entry?'':'empty'}">${entry ? escapeHtml(entry.name) + actualLabel : 'не назначено'}${extra>0?` <span style="color:var(--status-blue);">+${extra%1===0?extra:extra.toFixed(1)} ч</span>`:''}</span>
+              <span class="shift-name ${entry?'':'empty'}">${entry ? escapeHtml(entry.name) + (s.extra ? '' : actualLabel) : 'не назначено'}${shiftManualPay(raw) !== null ? ` <span style="color:#2F9E5F;font-weight:600;">💰 ${formatMoney(shiftManualPay(raw))}</span>` : (s.extra ? ` <span style="color:var(--danger);font-size:11.5px;">оплата не указана</span>` : '')}${extra>0 && shiftManualPay(raw) === null?` <span style="color:var(--status-blue);">+${extra%1===0?extra:extra.toFixed(1)} ч</span>`:''}</span>
               ${state.currentRole !== 'master' ? `<button class="shift-edit-btn" data-date="${dateStr}" data-shift="${s.key}">✎</button>` : ''}
             </div>
           `;
         }).join('')}
+        ${state.currentRole !== 'master' && dateStr >= FULLDAY_FROM ? `<div style="text-align:right;margin-top:2px;"><button class="shift-edit-btn" data-date="${dateStr}" data-shift="xanew" title="Добавить ещё одного админа на этот день">＋ Ещё админ</button></div>` : ''}
       </div>
     `;
   }
@@ -41696,6 +41770,187 @@
     });
   }
 
+
+  // ===================== 🗣 ОБРАТНАЯ СВЯЗЬ: ежемесячные встречи с сотрудниками =====================
+  // Только для руководителя. Хранится на сервере в 'staff-feedback':
+  //   { people: { 'имя в нижнем регистре': { name, meetings:[ встреча, … ] } } }
+  // Встреча: { id, date, items:[{ id, kind:'plus'|'minus'|'task', text, review:{ st:'ok'|'part'|'no', note, at } }], note, by, at }
+  // На следующей встрече «зоны роста» и «договорённости» прошлой встречи отмечаются: ✓ удалось / ½ частично / ✗ не удалось.
+  const FB_KEY = 'staff-feedback', FB_DAYS = 30;
+  const FB_KIND = { plus:['👍','Плюсы','#4E7A3A','#EEF3E8'], minus:['🔧','Зоны роста','#B4532A','#FBEFE9'], task:['🎯','Договорились на месяц','#3F5E8C','#ECF0F7'] };
+  const FB_ST = { ok:['✓','Удалось','#4E7A3A','#E1ECD7'], part:['½','Частично','#8C6D12','#F5ECCD'], no:['✗','Не удалось','#B4532A','#F6E0D6'] };
+  function fbData(){ if(!state.feedback || typeof state.feedback !== 'object') state.feedback = { people:{} }; if(!state.feedback.people || typeof state.feedback.people !== 'object') state.feedback.people = {}; return state.feedback; }
+  async function loadFeedback(){
+    try{ const r = await window.storage.get(FB_KEY, true); state.feedback = r ? JSON.parse(r.value) : { people:{} }; state._fbLoadErr = false; }
+    catch(e){ state.feedback = state.feedback || { people:{} }; state._fbLoadErr = true; }
+    state._fbLoaded = true; fbData();
+  }
+  async function saveFeedback(){
+    const ok = await storageSetWithRetry(FB_KEY, JSON.stringify(fbData()));
+    showToast(ok ? 'Сохранено' : '⚠ Не сохранилось — проверьте интернет и нажмите «Сохранить» ещё раз', ok ? undefined : 'error');
+    return ok;
+  }
+  const fbId = ()=> 'fb' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  const fbDays = (from, to)=> Math.round((parseDate(to || todayStr()) - parseDate(from)) / 864e5);
+  function fbAddMonth(iso){ const d = parseDate(iso); const day = d.getDate(); d.setMonth(d.getMonth() + 1); if(d.getDate() !== day) d.setDate(0); return fmtDate(d); }
+  function fbRec(name){ return fbData().people[spKey(name)] || null; }
+  function fbMeetings(name){ const r = fbRec(name); return r ? (r.meetings||[]).slice().sort((a,b)=> String(b.date).localeCompare(String(a.date))) : []; }
+  function fbPos(name){ try{ return staffPositionsOf(name).map(id=> (staffPositionById(id)||{}).name).filter(Boolean).join(', '); }catch(e){ return ''; } }
+  // кого показываем: все действующие сотрудники (кроме руководителя), плюс те, по кому уже есть записи
+  function fbPeople(){
+    const out = [], seen = new Set(); let d = {}; try{ d = staffPosData(); }catch(e){}
+    const fired = new Set(firedNames().map(spKey));
+    const isOwner = n=>{ try{ return staffPositionsOf(n).some(id=> (staffPositionById(id)||{}).access === 'owner'); }catch(e){ return false; } };
+    const add = (n, arch)=>{ n = String(n||'').trim(); if(!n) return; const k = spKey(n); if(seen.has(k)) return;
+      const gone = fired.has(k) || !!((d.people||{})[k] && d.people[k].fired); if(gone && !arch) return; if(isOwner(n)) return; seen.add(k); out.push({ name:n, arch: gone }); };
+    try{ staffEditPeople().forEach(n=> add(n)); }catch(e){}
+    Object.values(d.people||{}).forEach(p=> p && add(p.name));
+    Object.values(fbData().people).forEach(p=>{ if(p && p.name && (p.meetings||[]).length) add(p.name, true); });
+    return out;
+  }
+  function fbStatus(name){
+    const ms = fbMeetings(name), last = ms[0] || null;
+    const days = last ? fbDays(last.date) : null;
+    const open = last ? (last.items||[]).filter(i=> i.kind !== 'plus' && !(i.review && i.review.st)).length : 0;
+    const due = !last || days >= FB_DAYS;
+    return { last, days, open, due, next: last ? fbAddMonth(last.date) : '' };
+  }
+  function fbDueCount(){ if(!state._fbLoaded) return 0; return fbPeople().filter(p=> !p.arch && fbStatus(p.name).due).length; }
+  const fbLines = s=> String(s||'').split('\n').map(x=> x.replace(/^\s*[-–—•*✓✗·]+\s*/, '').trim()).filter(Boolean);
+  const fbItemsText = (m, kind)=> (m.items||[]).filter(i=> i.kind === kind).map(i=> i.text).join('\n');
+  // прошлая встреча относительно даты (для формы новой/редактируемой встречи)
+  function fbPrev(name, date, exceptId){ return fbMeetings(name).find(m=> m.id !== exceptId && String(m.date) < String(date)) || null; }
+
+  function fbStBadge(r){ if(!r || !r.st) return `<span class="fb-st fb-st-wait">ждёт итогов</span>`; const s = FB_ST[r.st]; return `<span class="fb-st" style="color:${s[2]};background:${s[3]};">${s[0]} ${s[1]}</span>${r.note ? ` <span class="fb-note">— ${escapeHtml(r.note)}</span>` : ''}`; }
+  function fbMeetingHtml(name, m, isLast){
+    const col = kind=>{ const it = (m.items||[]).filter(i=> i.kind === kind); if(!it.length) return ''; const K = FB_KIND[kind];
+      return `<div class="fb-col" style="background:${K[3]};"><div class="fb-col-h" style="color:${K[2]};">${K[0]} ${K[1]}</div>${it.map(i=> `<div class="fb-item"><div>${escapeHtml(i.text)}</div>${kind !== 'plus' ? `<div>${fbStBadge(i.review)}</div>` : ''}</div>`).join('')}</div>`; };
+    const st = (m.items||[]).filter(i=> i.kind !== 'plus' && i.review && i.review.st), ok = st.filter(i=> i.review.st === 'ok').length;
+    return `<details class="fb-meet" ${isLast ? 'open' : ''}><summary><b>🗓 ${escapeHtml(formatDateText(m.date))}</b>
+        ${st.length ? `<span class="fb-sum">итоги: ✓ ${ok} из ${(m.items||[]).filter(i=> i.kind !== 'plus').length}</span>` : ''}
+        <span style="margin-left:auto;display:flex;gap:6px;"><button class="btn btn-ghost fb-sm" data-fbcopy="${m.id}">📋 Текст для сотрудника</button><button class="btn btn-ghost fb-sm" data-fbedit="${m.id}">✎</button><button class="btn btn-ghost fb-sm" data-fbdel="${m.id}">🗑</button></span></summary>
+      <div class="fb-cols">${col('plus')}${col('minus')}${col('task')}</div>
+      ${m.note ? `<div class="fb-mnote">💬 ${escapeHtml(m.note).replace(/\n/g,'<br>')}</div>` : ''}</details>`;
+  }
+  function fbFormHtml(name){
+    const F = state.fbForm, prev = fbPrev(name, F.date, F.editId);
+    const revItems = prev ? (prev.items||[]).filter(i=> i.kind !== 'plus') : [];
+    const prevPlus = prev ? (prev.items||[]).filter(i=> i.kind === 'plus') : [];
+    const revRow = i=>{ const r = F.review[i.id] || {}; const K = FB_KIND[i.kind];
+      return `<div class="fb-rev"><div class="fb-rev-t"><span style="color:${K[2]};">${K[0]}</span> ${escapeHtml(i.text)}</div>
+        <div class="fb-rev-b">${Object.keys(FB_ST).map(k=>{ const s = FB_ST[k], on = r.st === k; return `<button class="fb-stbtn" data-fbrev="${i.id}" data-st="${k}" style="${on ? `background:${s[2]};color:#fff;border-color:${s[2]};` : `color:${s[2]};`}">${s[0]} ${s[1]}</button>`; }).join('')}
+        <input type="text" class="fb-in" data-fbrevnote="${i.id}" value="${escapeHtml(r.note||'')}" placeholder="Комментарий: что получилось / что мешает"></div></div>`; };
+    const ta = (k, ph, rows)=>{ const K = FB_KIND[k]; return `<label class="fb-lbl" style="color:${K[2]};">${K[0]} ${K[1]} <span class="fb-hint">— по пункту в строке</span></label><textarea class="fb-in" data-fbf="${k}" rows="${rows||3}" placeholder="${escapeHtml(ph)}">${escapeHtml(F[k]||'')}</textarea>`; };
+    return `<div class="analytics-section fb-form">
+      <h4>${F.editId ? '✎ Встреча' : '🗓 Новая встреча'} — ${escapeHtml(name)}</h4>
+      <div class="fb-row"><label class="fb-hint">Дата встречи</label><input type="date" class="fb-in" data-fbf="date" value="${escapeHtml(F.date)}" style="max-width:180px;"></div>
+      ${prev ? `<div class="fb-prevbox"><div class="fb-prev-h">📌 Итоги прошлой встречи — ${escapeHtml(formatDateText(prev.date))}</div>
+          ${prevPlus.length ? `<div class="fb-hint" style="margin-bottom:6px;">👍 Тогда отметили: ${prevPlus.map(i=> escapeHtml(i.text)).join('; ')}</div>` : ''}
+          ${revItems.length ? revItems.map(revRow).join('') : '<div class="fb-hint">На прошлой встрече не было зон роста и договорённостей.</div>'}
+          ${revItems.length ? `<div class="fb-row" style="margin-top:6px;"><button class="btn btn-ghost fb-sm" data-fbcarry="1">↪ Перенести «частично» и «не удалось» в новые договорённости</button></div>` : ''}</div>`
+        : '<div class="fb-hint" style="margin:6px 0 10px;">Это первая встреча с сотрудником — итоги подводить пока не по чему.</div>'}
+      ${ta('plus','Что получается хорошо: стабильно закрывает заявки в день обращения', 3)}
+      ${ta('minus','Что улучшить: опаздывает с отчётами по пятницам', 3)}
+      ${ta('task','О чём договорились до следующей встречи: сдавать отчёт до 18:00 пятницы', 3)}
+      <label class="fb-lbl">💬 Общий комментарий <span class="fb-hint">— для себя</span></label><textarea class="fb-in" data-fbf="note" rows="2" placeholder="Настроение, планы сотрудника, что важно помнить">${escapeHtml(F.note||'')}</textarea>
+      <div class="fb-row" style="margin-top:10px;"><button class="btn btn-primary" data-fbsave="1">💾 Сохранить встречу</button><button class="btn btn-ghost" data-fbcancel="1">Отмена</button></div></div>`;
+  }
+  function renderFeedbackView(){
+    if(!state._fbLoaded){ if(!state._fbLoading){ state._fbLoading = true; loadFeedback().then(()=>{ state._fbLoading = false; if(state.view === 'feedback') render(); }); } return `<div class="analytics-section"><h4>🗣 Обратная связь</h4><div class="fb-hint">Загружаю…</div></div>`; }
+    const all = fbPeople(), people = all.filter(p=> state.fbArch ? true : !p.arch);
+    const rows = people.map(p=> Object.assign(p, { s: fbStatus(p.name), pos: fbPos(p.name) }))
+      .sort((a,b)=> (b.s.due - a.s.due) || ((b.s.days==null?1e9:b.s.days) - (a.s.days==null?1e9:a.s.days)) || a.name.localeCompare(b.name, 'ru'));
+    const due = rows.filter(r=> r.s.due && !r.arch).length, archN = all.filter(p=> p.arch).length;
+    const sel = state.fbSel ? rows.find(r=> spKey(r.name) === state.fbSel) || all.find(r=> spKey(r.name) === state.fbSel) : null;
+    const card = r=>{ const s = r.s, on = sel && spKey(sel.name) === spKey(r.name);
+      const when = s.last ? `${escapeHtml(formatDateText(s.last.date))} · ${s.days === 0 ? 'сегодня' : s.days + ' дн. назад'}` : 'встреч ещё не было';
+      return `<button class="fb-card ${on ? 'on' : ''} ${s.due && !r.arch ? 'due' : ''}" data-fbsel="${escapeHtml(spKey(r.name))}">
+        <div class="fb-card-n">${escapeHtml(r.name)}${r.arch ? ' <span class="fb-hint">(не работает)</span>' : ''}</div>
+        ${r.pos ? `<div class="fb-hint">${escapeHtml(r.pos)}</div>` : ''}
+        <div class="fb-card-w">${when}</div>
+        <div class="fb-card-b">${s.due && !r.arch ? `<span class="fb-badge fb-b-due">${s.last ? 'пора встретиться' : 'назначьте первую встречу'}</span>` : (s.next ? `<span class="fb-badge">следующая ≈ ${escapeHtml(formatDateText(s.next))}</span>` : '')}${s.open ? `<span class="fb-badge fb-b-open">к итогам: ${s.open}</span>` : ''}</div></button>`; };
+    let detail = '';
+    if(sel){ const ms = fbMeetings(sel.name), s = fbStatus(sel.name);
+      detail = `<div class="fb-detail">
+        <div class="fb-dh"><div><div style="font-size:19px;font-weight:700;">${escapeHtml(sel.name)}</div><div class="fb-hint">${escapeHtml(fbPos(sel.name) || '')}${s.last ? ` · последняя встреча ${escapeHtml(formatDateText(s.last.date))}` : ''}</div></div>
+          ${state.fbForm ? '' : `<button class="btn btn-primary" data-fbnew="1">＋ Новая встреча</button>`}</div>
+        ${state.fbForm ? fbFormHtml(sel.name) : ''}
+        ${ms.length ? ms.map((m,i)=> fbMeetingHtml(sel.name, m, i === 0 && !state.fbForm)).join('') : (state.fbForm ? '' : '<div class="fb-empty">Встреч пока не было. Нажмите «＋ Новая встреча», чтобы записать первую.</div>')}</div>`; }
+    return `<style>
+      .fb-wrap{display:grid;grid-template-columns:minmax(240px,330px) 1fr;gap:16px;align-items:start}
+      @media (max-width:860px){.fb-wrap{grid-template-columns:1fr}}
+      .fb-list{display:flex;flex-direction:column;gap:8px}
+      .fb-card{text-align:left;border:1px solid var(--line);background:#fff;border-radius:12px;padding:10px 12px;cursor:pointer;font:inherit;display:flex;flex-direction:column;gap:3px}
+      .fb-card.on{border-color:#75804F;box-shadow:0 0 0 2px #75804F33}.fb-card.due{border-left:5px solid #C2433B}
+      .fb-card-n{font-weight:700;font-size:15px}.fb-card-w{font-size:12.5px}.fb-card-b{display:flex;gap:6px;flex-wrap:wrap;margin-top:3px}
+      .fb-badge{font-size:11.5px;border-radius:9px;padding:1px 8px;background:#EEF0E4}.fb-b-due{background:#C2433B;color:#fff}.fb-b-open{background:#F5ECCD;color:#8C6D12}
+      .fb-hint{font-size:12.5px;color:var(--ink-soft)}.fb-empty{padding:24px;text-align:center;color:var(--ink-soft);border:1px dashed var(--line);border-radius:12px}
+      .fb-detail{display:flex;flex-direction:column;gap:12px}.fb-dh{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+      .fb-meet{border:1px solid var(--line);border-radius:12px;background:#fff;padding:10px 12px}.fb-meet summary{display:flex;align-items:center;gap:10px;cursor:pointer;flex-wrap:wrap}
+      .fb-sum{font-size:12.5px;color:var(--ink-soft)}.fb-sm{padding:3px 9px;font-size:12.5px}
+      .fb-cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;margin-top:10px}.fb-col{border-radius:10px;padding:9px 11px}
+      .fb-col-h{font-weight:700;font-size:13px;margin-bottom:6px}.fb-item{font-size:13.5px;padding:5px 0;border-top:1px solid rgba(0,0,0,.06)}.fb-item:first-of-type{border-top:0}
+      .fb-st{display:inline-block;font-size:11.5px;font-weight:600;border-radius:8px;padding:1px 7px;margin-top:3px}.fb-st-wait{background:#EEE;color:#777}.fb-note{font-size:12px;color:var(--ink-soft)}
+      .fb-mnote{margin-top:10px;font-size:13px;background:#F7F6F2;border-radius:8px;padding:8px 10px}
+      .fb-form{display:flex;flex-direction:column;gap:6px}.fb-in{width:100%;box-sizing:border-box;font:inherit;font-size:14px;padding:7px 9px;border:1px solid var(--line);border-radius:8px}
+      .fb-lbl{font-weight:700;font-size:13.5px;margin-top:8px}.fb-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+      .fb-prevbox{background:#F7F6F2;border-radius:10px;padding:10px 12px;margin:6px 0}.fb-prev-h{font-weight:700;margin-bottom:8px}
+      .fb-rev{padding:8px 0;border-top:1px solid rgba(0,0,0,.07)}.fb-rev:first-of-type{border-top:0}.fb-rev-t{font-size:14px;margin-bottom:6px}
+      .fb-rev-b{display:flex;gap:6px;flex-wrap:wrap;align-items:center}.fb-rev-b .fb-in{flex:1;min-width:200px}
+      .fb-stbtn{border:1.5px solid currentColor;background:#fff;border-radius:8px;padding:4px 10px;font:inherit;font-size:13px;font-weight:600;cursor:pointer}
+    </style>
+    <div class="analytics-section" style="margin-bottom:12px;"><h4>🗣 Обратная связь с сотрудниками</h4>
+      <div class="fb-hint">Раз в месяц — встреча с каждым: плюсы, зоны роста и договорённости. На следующей встрече отмечаете, что удалось, и ставите новые. ${due ? `<b style="color:#C2433B;">Пора встретиться: ${due}.</b>` : 'Все встречи по графику ✓'} Записи видите только вы.</div>
+      ${state._fbLoadErr ? '<div class="fb-hint" style="color:#C2433B;">⚠ Не удалось загрузить записи с сервера — обновите страницу, прежде чем что-то сохранять.</div>' : ''}</div>
+    <div class="fb-wrap"><div class="fb-list">${rows.map(card).join('') || '<div class="fb-empty">Список сотрудников пуст — добавьте людей в «Настройках доступа».</div>'}
+      ${archN ? `<label class="fb-hint" style="margin-top:6px;"><input type="checkbox" data-fbarch="1" ${state.fbArch ? 'checked' : ''}> показать бывших сотрудников (${archN})</label>` : ''}</div>
+      <div>${detail || '<div class="fb-empty">Выберите сотрудника слева</div>'}</div></div>`;
+  }
+  function fbOpenForm(name, m){
+    const F = { editId: m ? m.id : null, date: m ? m.date : todayStr(), review:{}, plus:'', minus:'', task:'', note:'' };
+    if(m){ F.plus = fbItemsText(m,'plus'); F.minus = fbItemsText(m,'minus'); F.task = fbItemsText(m,'task'); F.note = m.note || ''; }
+    const prev = fbPrev(name, F.date, F.editId); if(prev) (prev.items||[]).forEach(i=>{ if(i.review) F.review[i.id] = { st:i.review.st, note:i.review.note||'' }; });
+    state.fbForm = F;
+  }
+  function fbCopyText(name, m){
+    const prev = fbPrev(name, m.date, m.id), L = [`${name}, итоги нашей встречи ${formatDateText(m.date)}:`];
+    const rv = prev ? (prev.items||[]).filter(i=> i.kind !== 'plus' && i.review && i.review.st) : [];
+    if(rv.length){ L.push('', '📌 Что было в прошлом месяце:'); rv.forEach(i=> L.push(`${FB_ST[i.review.st][0]} ${i.text}${i.review.note ? ' — ' + i.review.note : ''}`)); }
+    ['plus','minus','task'].forEach(k=>{ const it = (m.items||[]).filter(i=> i.kind === k); if(it.length){ L.push('', FB_KIND[k][0] + ' ' + FB_KIND[k][1] + ':'); it.forEach(i=> L.push('— ' + i.text)); } });
+    L.push('', `Следующая встреча — примерно ${formatDateText(fbAddMonth(m.date))}.`);
+    return L.join('\n');
+  }
+  function attachFeedbackEvents(){
+    const $$ = s=> document.querySelectorAll(s), name = ()=>{ const p = fbPeople().find(x=> spKey(x.name) === state.fbSel); return p ? p.name : ((fbData().people[state.fbSel]||{}).name || state.fbSel); };
+    $$('[data-fbsel]').forEach(b=> b.onclick = ()=>{ if(state.fbForm && !confirm('Встреча не сохранена. Перейти к другому сотруднику без сохранения?')) return; state.fbSel = b.dataset.fbsel; state.fbForm = null; render(); });
+    $$('[data-fbarch]').forEach(b=> b.onchange = ()=>{ state.fbArch = b.checked; render(); });
+    $$('[data-fbnew]').forEach(b=> b.onclick = ()=>{ fbOpenForm(name(), null); render(); });
+    $$('[data-fbcancel]').forEach(b=> b.onclick = ()=>{ state.fbForm = null; render(); });
+    $$('[data-fbf]').forEach(el=> el.addEventListener(el.type === 'date' ? 'change' : 'input', ()=>{ state.fbForm[el.dataset.fbf] = el.value; if(el.type === 'date'){ const F = state.fbForm; const prev = fbPrev(name(), F.date, F.editId); F.review = {}; if(prev) (prev.items||[]).forEach(i=>{ if(i.review) F.review[i.id] = { st:i.review.st, note:i.review.note||'' }; }); render(); } }));
+    $$('[data-fbrev]').forEach(b=> b.onclick = ()=>{ const r = state.fbForm.review[b.dataset.fbrev] = state.fbForm.review[b.dataset.fbrev] || { note:'' }; r.st = r.st === b.dataset.st ? '' : b.dataset.st; render(); });
+    $$('[data-fbrevnote]').forEach(el=> el.oninput = ()=>{ const r = state.fbForm.review[el.dataset.fbrevnote] = state.fbForm.review[el.dataset.fbrevnote] || { st:'' }; r.note = el.value; });
+    $$('[data-fbcarry]').forEach(b=> b.onclick = ()=>{ const F = state.fbForm, prev = fbPrev(name(), F.date, F.editId); if(!prev) return;
+      const add = (prev.items||[]).filter(i=> i.kind !== 'plus' && F.review[i.id] && (F.review[i.id].st === 'part' || F.review[i.id].st === 'no')).map(i=> i.text);
+      if(!add.length){ showToast('Сначала отметьте «½ Частично» или «✗ Не удалось» у пунктов прошлой встречи', 'error'); return; }
+      const have = new Set(fbLines(F.task)); F.task = fbLines(F.task).concat(add.filter(t=> !have.has(t))).join('\n'); render(); });
+    $$('[data-fbsave]').forEach(b=> b.onclick = async()=>{
+      const F = state.fbForm, n = name(); if(!F.date){ showToast('Укажите дату встречи', 'error'); return; }
+      const items = []; ['plus','minus','task'].forEach(k=> fbLines(F[k]).forEach(text=> items.push({ id: fbId(), kind:k, text })));
+      if(!items.length && !String(F.note||'').trim()){ showToast('Встреча пустая — напишите хотя бы один пункт', 'error'); return; }
+      const D = fbData(), k = spKey(n); const rec = D.people[k] = D.people[k] || { name:n, meetings:[] }; rec.name = n; rec.meetings = rec.meetings || [];
+      if(F.editId){ const m = rec.meetings.find(x=> x.id === F.editId); if(m){ const old = m.items || [];
+          items.forEach(it=>{ const same = old.find(o=> o.kind === it.kind && o.text === it.text); if(same){ it.id = same.id; if(same.review) it.review = same.review; } }); // правка не сбрасывает итоги
+          Object.assign(m, { date:F.date, items, note:String(F.note||'').trim(), at:new Date().toISOString() }); } }
+      else rec.meetings.push({ id: fbId(), date:F.date, items, note:String(F.note||'').trim(), by: (typeof controlMyName === 'function' ? controlMyName() : '') || '', at:new Date().toISOString() });
+      const prev = fbPrev(n, F.date, F.editId);
+      if(prev) (prev.items||[]).forEach(i=>{ const r = F.review[i.id]; if(i.kind === 'plus') return; if(r && r.st) i.review = { st:r.st, note:String(r.note||'').trim(), at:F.date }; else if(r && !r.st) delete i.review; });
+      b.disabled = true; const ok = await saveFeedback(); b.disabled = false; if(ok){ state.fbForm = null; render(); } });
+    $$('[data-fbedit]').forEach(b=> b.onclick = (e)=>{ e.preventDefault(); const m = fbMeetings(name()).find(x=> x.id === b.dataset.fbedit); if(m){ fbOpenForm(name(), m); render(); window.scrollTo(0, 0); } });
+    $$('[data-fbdel]').forEach(b=> b.onclick = async(e)=>{ e.preventDefault(); if(!confirm('Удалить запись о встрече? Это нельзя отменить.')) return; const rec = fbRec(name()); if(!rec) return; rec.meetings = (rec.meetings||[]).filter(x=> x.id !== b.dataset.fbdel); await saveFeedback(); render(); });
+    $$('[data-fbcopy]').forEach(b=> b.onclick = async(e)=>{ e.preventDefault(); const m = fbMeetings(name()).find(x=> x.id === b.dataset.fbcopy); if(!m) return; const t = fbCopyText(name(), m);
+      try{ await navigator.clipboard.writeText(t); showToast('Текст скопирован — можно отправить сотруднику'); }catch(err){ prompt('Скопируйте текст:', t); } });
+  }
+
   // ===================== 🧭 ОБЪЕДИНЁННЫЕ РАЗДЕЛЫ МЕНЮ =====================
   // В строке меню — одна кнопка на группу; внутри раздела сверху — вкладки. Сами разделы не менялись.
   const NAV_GROUPS = [
@@ -42839,7 +43094,7 @@
       btn.onclick = (ev)=>{
         ev.stopPropagation();
         const shiftDate = btn.dataset.date;
-        const shiftKey = btn.dataset.shift;
+        const shiftKey = btn.dataset.shift === 'xanew' ? newExtraShiftKey() : btn.dataset.shift;
         const rawEntry = (state.hostessShifts[shiftDate] || {})[shiftKey] || null;
         overlay.remove();
         state.modal = {type:'quick-shift', shiftDate, shiftKey, rawEntry};
@@ -43219,6 +43474,7 @@
             <datalist id="host-suggestions">${(()=>{ const al = (ev.title && isAllowedEventTitle(ev.title)) ? allowedHostsForTitle(ev.title) : officialHostsAll(); const l = [...al]; if(ev.host && !l.some(x=>x.toLowerCase()===ev.host.trim().toLowerCase())) l.push(ev.host.trim()); return l; })().map(h=>`<option value="${escapeHtml(h)}">`).join('')}</datalist>
             <div id="f-host-onduty" style="font-size:11.5px;margin-top:4px;color:var(--accent);">${mastersOnDuty(ev.date).length ? '🎨 В этот день работают мастера: ' + escapeHtml(mastersDutyText(ev.date)) : ''}</div>
             <div id="f-host-allowed-hint" style="font-size:11.5px;color:var(--ink-soft);margin-top:4px;">${(ev.title && officialEventEntry(ev.title)) ? 'Может вести: ' + escapeHtml(allowedHostsForTitle(ev.title).join(', ')) : 'Выберите название — покажу, кто может вести.'}</div>
+            <div id="f-host-fix" style="display:none;"></div>
             ${ev.status==='slot' ? `<div style="font-size:11px;color:var(--ink-soft);margin-top:4px;">Статус «Слот» — расписание зафиксировано, но мастер ещё не назначен. Мастера видят этот слот и могут отметить себя свободными (см. выше). Когда определитесь, впишите мастера сюда, выберите продукт/направление и смените статус на нужный.</div>` : ''}
           </div>
           <div class="field">
@@ -44402,6 +44658,74 @@
       hostInputEl.title = 'Изменить ведущего может только тот, кто сейчас ведёт это мероприятие';
       hostInputEl.style.background = 'var(--paper-2)';
     }
+    // живая проверка ведущего: если человек не ведёт выбранный МК — сразу показываем, как исправить, не закрывая мероприятие
+    const hostFixEl = overlay.querySelector('#f-host-fix');
+    const captureEventForm = ()=>{
+      const ev0 = {...state.modal.event};
+      const map = {title:'f-title', product:'f-product', date:'f-date', time:'f-time', host:'f-host', notes:'f-notes'};
+      Object.keys(map).forEach(k=>{ const el = overlay.querySelector('#'+map[k]); if(el && !el.disabled) ev0[k] = el.value; });
+      ['duration','guests','price'].forEach(k=>{ const el = overlay.querySelector('#f-'+k); if(el && !el.disabled && el.value!=='') ev0[k] = Number(el.value); });
+      { const rbEl = overlay.querySelector('#f-rental-before'), rfEl = overlay.querySelector('#rental-field'); const rbN = (rbEl && rfEl && rfEl.style.display !== 'none') ? (parseInt(rbEl.value)||0) : 0; if(ev0.time) ev0.time = ftMinToTime(timeToMinutes(ev0.time) + rbN); }
+      return ev0;
+    };
+    const refreshHostFix = ()=>{
+      if(!hostFixEl || !hostInputEl) return;
+      const tEl = overlay.querySelector('#f-title');
+      const title = tEl ? tEl.value : '';
+      const name = String(hostInputEl.value||'').trim();
+      const prev = state.modal && state.modal.event || {};
+      const unchanged = !state.modal.isNew && normName(prev.host) === normName(name) && normName(prev.title) === normName(title);
+      if(!name || !title || unchanged || hostInputEl.disabled){ hostFixEl.style.display = 'none'; hostFixEl.innerHTML = ''; hostFixEl.dataset.sig = ''; return; }
+      const known = new Map([...(state.hostsList||[]), ...officialHostsAll()].map(h=>[normName(h), String(h).trim()]));
+      const ent = officialEventEntry(title);
+      const inList = known.has(normName(name));
+      const allowed = isHostAllowedForTitle(name, title);
+      if(allowed && inList){ hostFixEl.style.display = 'none'; hostFixEl.innerHTML = ''; hostFixEl.dataset.sig = ''; hostInputEl.style.borderColor = ''; return; }
+      const _sig = normName(name) + '|' + normName(title) + '|' + (ent ? ent[1].join(',') : '');
+      if(hostFixEl.dataset.sig === _sig && hostFixEl.style.display !== 'none') return; // то же самое — не перерисовываем (иначе клик по кнопке теряется при blur)
+      hostFixEl.dataset.sig = _sig;
+      const canCat = roleCanEditEventCatalog(state.currentRole);
+      const options = (ent ? ent[1] : officialHostsAll()).filter(h=> normName(h) !== normName(name));
+      const near = options.filter(h=>{ const a = normName(h), b = normName(name); return a.startsWith(b.slice(0,3)) || b.startsWith(a.slice(0,3)); });
+      const chips = (near.length ? near : options).slice(0, 8);
+      hostInputEl.style.borderColor = 'var(--danger)';
+      hostFixEl.style.display = 'block';
+      hostFixEl.innerHTML = `<div style="margin-top:6px;border:1px solid #e57373;background:#fdecea;border-radius:8px;padding:8px 10px;font-size:12.5px;line-height:1.5;">
+        <div style="font-weight:600;color:#b71c1c;">${inList ? `«${escapeHtml(known.get(normName(name)))}» не ведёт «${escapeHtml(title)}»` : `Мастера «${escapeHtml(name)}» нет в списке — проверьте написание`}</div>
+        ${chips.length ? `<div style="margin-top:4px;">${inList ? 'Поставить другого:' : 'Может, вы имели в виду:'} ${chips.map(h=>`<button type="button" class="btn btn-ghost" data-hostfix-pick="${escapeHtml(h)}" style="padding:2px 9px;font-size:12px;margin:2px 2px 0 0;">${escapeHtml(h)}</button>`).join('')}</div>` : ''}
+        <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;">
+          ${inList && ent && canCat ? `<button type="button" class="btn btn-primary" data-hostfix-add style="padding:4px 10px;font-size:12px;">✎ Да, ведёт — добавить в ведущие этого МК</button>` : ''}
+          ${canCat ? `<button type="button" class="btn btn-ghost" data-hostfix-open style="padding:4px 10px;font-size:12px;">📚 Открыть справочник «Мероприятия и ведущие»</button>` : `<span style="color:var(--ink-soft);">Если она может вести этот МК — попросите руководителя или менеджера добавить её в справочник.</span>`}
+        </div>
+      </div>`;
+      hostFixEl.querySelectorAll('[data-hostfix-pick]').forEach(b=> b.onclick = ()=>{ hostInputEl.value = b.dataset.hostfixPick; hostInputEl.dispatchEvent(new Event('input')); hostInputEl.dispatchEvent(new Event('change')); });
+      const addB = hostFixEl.querySelector('[data-hostfix-add]');
+      if(addB) addB.onclick = async ()=>{
+        const nm = known.get(normName(name));
+        addB.disabled = true; addB.textContent = 'Сохраняю…';
+        try{
+          const ok = await ecAddHostToTitle(title, nm);
+          if(!ok){ showToast('Не нашла этот МК в справочнике', 'error'); addB.disabled = false; return; }
+          recordAction('Справочник: добавлен ведущий из мероприятия', `${nm} → ${title}`);
+          showToast(`«${nm}» теперь может вести «${title}»`);
+          const dl = overlay.querySelector('#host-suggestions'), hint = overlay.querySelector('#f-host-allowed-hint');
+          const list = allowedHostsForTitle(title);
+          if(dl) dl.innerHTML = list.map(h=>`<option value="${escapeHtml(h)}">`).join('');
+          if(hint) hint.textContent = 'Может вести: ' + list.join(', ');
+          hostInputEl.style.borderColor = '';
+          refreshHostFix();
+        }catch(e){ showToast('Не удалось сохранить справочник — попробуйте ещё раз', 'error'); addB.disabled = false; }
+      };
+      const openB = hostFixEl.querySelector('[data-hostfix-open]');
+      if(openB) openB.onclick = ()=>{
+        const returnTo = {...state.modal, event: captureEventForm()};
+        state.modal = {type:'event-catalog', returnTo};
+        overlay.remove(); render();
+      };
+    };
+    if(hostInputEl){ hostInputEl.addEventListener('input', refreshHostFix); hostInputEl.addEventListener('change', refreshHostFix); }
+    { const tEl = overlay.querySelector('#f-title'); if(tEl){ tEl.addEventListener('change', refreshHostFix); } }
+    refreshHostFix();
     // чипы "отметились свободными" — клик подставляет имя в поле "Ведущий", направление/продукт
     // администратор выбирает рядом как обычно, двумя полями сразу назначается и мастер, и направление
     overlay.querySelectorAll('.available-master-chip').forEach(chip=>{
@@ -45394,7 +45718,11 @@
           hintEl.textContent = '';
           hintEl.style.color = 'var(--status-red)';
           const resolved = resolveCertFromSearch(searchInput.value.trim(), idHidden ? idHidden.value : '');
-          if(resolved.error){ hintEl.textContent = resolved.error; return; }
+          if(resolved.error){
+            hintEl.textContent = resolved.error;
+            if(resolved.notFound && searchInput.value.trim()) showInlineCertCreate(hintEl, searchInput.value.trim(), (c)=>{ searchInput.value = certPickerLabel(c); if(idHidden) idHidden.value = c.id; });
+            return;
+          }
           const cert = resolved.cert;
           const amount = Math.round((parseFloat(amountInput.value) || 0) * 100) / 100;
           if(amount <= 0){ hintEl.textContent = 'Впишите сумму больше нуля.'; return; }
@@ -45466,6 +45794,13 @@
         const val = certAttachSearch.value.trim();
         certAttachIdHidden.value = certAttachLabelToId[val] || '';
       });
+      // ввели номер, которого нет в базе, — сразу предлагаем внести сертификат здесь же
+      certAttachSearch.addEventListener('change', ()=>{
+        const val = certAttachSearch.value.trim();
+        if(!val || certAttachIdHidden.value) return;
+        const r = resolveCertFromSearch(val, '');
+        if(r.notFound){ certAttachHint.style.color = 'var(--status-red)'; showInlineCertCreate(certAttachHint, val, (c)=>{ certAttachSearch.value = certPickerLabel(c); certAttachIdHidden.value = c.id; certAttachAmount.focus(); }); }
+      });
     }
     // разыменование строки/id из поля поиска сертификата в конкретный объект сертификата —
     // общая логика и для мероприятия целиком, и для оплаты сертификатом за отдельного гостя
@@ -45478,8 +45813,75 @@
         if(matches.length > 1) return {error: `Есть несколько сертификатов №${numberStr} — выберите нужный из списка (по дате).`};
         cert = matches[0];
       }
-      if(!cert) return {error: 'Сертификат с таким номером не найден. Выберите его из списка.'};
+      if(!cert) return {error: 'Сертификата с таким номером нет в базе.', notFound: true};
       return {cert};
+    }
+    // сертификата нет в базе — вносим его прямо здесь, не закрывая мероприятие (как в «Сертификатах»: доход в «Книгу» при продаже)
+    function showInlineCertCreate(hintEl, searchVal, onCreated){
+      if(!hintEl || state.currentRole === 'master') return;
+      const holder = hintEl.parentElement; if(!holder) return;
+      let box = holder.querySelector(':scope > .cert-inline-new');
+      // уже предложили (или форма открыта) для этого же номера — не перерисовываем, иначе клик по кнопке теряется при blur
+      if(hintEl.dataset.cinFor === String(searchVal) && (hintEl.querySelector('.cin-open') || (box && box.innerHTML))) return;
+      hintEl.dataset.cinFor = String(searchVal);
+      const numGuess = (String(searchVal||'').match(/^№?\s*(\S+)/) || [])[1] || '';
+      const today0 = todayStr();
+      hintEl.innerHTML = `${escapeHtml('Сертификата №' + (numGuess || '…') + ' нет в базе.')} <button type="button" class="btn btn-ghost cin-open" style="padding:2px 9px;font-size:12px;margin-left:4px;">＋ Внести сертификат здесь</button>`;
+      hintEl.querySelector('.cin-open').onclick = ()=>{
+        if(!box){ box = document.createElement('div'); box.className = 'cert-inline-new'; holder.insertBefore(box, hintEl.nextSibling); }
+        const inp = 'border:1px solid var(--line-strong);border-radius:var(--radius);padding:7px 8px;font-size:13px;background:var(--paper);width:100%;box-sizing:border-box;';
+        box.innerHTML = `<div style="margin-top:8px;padding:10px;border:1px solid var(--status-cyan);border-radius:var(--radius);background:var(--white);">
+          <div style="font-weight:700;font-size:13px;margin-bottom:6px;">🎟 Новый сертификат в базу</div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+            <label style="font-size:11.5px;color:var(--ink-soft);">Номер<input class="cin-number" type="text" value="${escapeHtml(numGuess)}" style="${inp}"></label>
+            <label style="font-size:11.5px;color:var(--ink-soft);">Номинал, ₽<input class="cin-amount" type="number" min="0" step="100" style="${inp}"></label>
+            <label style="font-size:11.5px;color:var(--ink-soft);">Владелец<input class="cin-owner" type="text" placeholder="Имя" style="${inp}"></label>
+            <label style="font-size:11.5px;color:var(--ink-soft);">Дата продажи<input class="cin-date" type="date" value="${today0}" max="${today0}" style="${inp}"></label>
+            <label style="font-size:11.5px;color:var(--ink-soft);">Канал<select class="cin-channel" style="${inp}">${CERT_CHANNELS.map(c=>`<option>${escapeHtml(c)}</option>`).join('')}</select></label>
+            <label style="font-size:11.5px;color:var(--ink-soft);">Вид<select class="cin-type" style="${inp}">${CERT_TYPES.map(c=>`<option>${escapeHtml(c)}</option>`).join('')}</select></label>
+            <label style="font-size:11.5px;color:var(--ink-soft);">Тип<select class="cin-purpose" style="${inp}"><option value="sale">Продажа (доход в «Книгу»)</option><option value="marketing">Маркетинг (подарок)</option></select></label>
+            <label class="cin-acc-wrap" style="font-size:11.5px;color:var(--ink-soft);">Способ оплаты<select class="cin-account" style="${inp}">${SALE_PAYMENT_ACCOUNTS.map(a=>`<option>${escapeHtml(a)}</option>`).join('')}</select></label>
+          </div>
+          <div style="font-size:11px;color:var(--ink-soft);margin-top:6px;">Если сертификат продали давно и деньги уже есть в «Книге» — выберите дату продажи; при «Продаже» доход добавится в «Книгу» на эту дату. Фото чека и остальное можно дописать потом в «Сертификатах».</div>
+          <div class="cin-err" style="font-size:11.5px;color:var(--status-red);margin-top:4px;"></div>
+          <div style="display:flex;gap:6px;justify-content:flex-end;margin-top:6px;">
+            <button type="button" class="btn btn-ghost cin-cancel" style="padding:5px 10px;font-size:12.5px;">Отмена</button>
+            <button type="button" class="btn btn-primary cin-save" style="padding:5px 12px;font-size:12.5px;">Сохранить сертификат</button>
+          </div>
+        </div>`;
+        const q = c=> box.querySelector(c);
+        q('.cin-purpose').onchange = ()=>{ q('.cin-acc-wrap').style.display = q('.cin-purpose').value === 'sale' ? '' : 'none'; };
+        q('.cin-cancel').onclick = ()=>{ box.innerHTML = ''; hintEl.dataset.cinFor = ''; };
+        q('.cin-save').onclick = async ()=>{
+          const err = q('.cin-err'); err.textContent = '';
+          const number = q('.cin-number').value.trim(), amount = parseInt(q('.cin-amount').value), saleDate = q('.cin-date').value;
+          if(!number){ err.textContent = 'Впишите номер сертификата.'; return; }
+          if(!(amount > 0)){ err.textContent = 'Впишите номинал больше нуля.'; return; }
+          if(!saleDate){ err.textContent = 'Укажите дату продажи.'; return; }
+          if(state.certificates.some(c=> String(c.number) === number) && !confirm(`Сертификат №${number} уже есть в базе. Всё равно создать ещё один с таким номером?`)) return;
+          const btn = q('.cin-save'); btn.disabled = true; btn.textContent = 'Сохраняю…';
+          try{
+            const cert = { id: uid(), number, channel: q('.cin-channel').value, certType: q('.cin-type').value, certKind: 'value', purpose: q('.cin-purpose').value,
+              specificEventType: '', saleDate, amount, status: 'in_progress', redemptions: [], useDate: '', eventId: '',
+              ownerName: q('.cin-owner').value.trim(), ownerContact: '', incomeId: '', account: q('.cin-account').value || 'Точка',
+              comment: 'внесён из мероприятия', hasReceiptPhoto: false, payerType: 'individual', companyName: '' };
+            if(cert.purpose === 'sale'){
+              const inc = { id: uid(), date: saleDate, operation: 'Оплата', product: 'Сертификат', account: cert.account, eventId: '', amount, masterName: '', itemSaleId: '', orderId: '',
+                comment: `Сертификат №${number}${cert.ownerName ? ' — ' + cert.ownerName : ''}` };
+              cert.incomeId = inc.id; state.incomes.push(inc); await saveIncomes();
+            }
+            state.certificates.push(cert);
+            await saveCertificates();
+            recordAction(`Сертификат №${number} внесён из мероприятия`, formatMoney(amount));
+            refreshCertAttachOptions();
+            box.innerHTML = ''; hintEl.dataset.cinFor = '';
+            hintEl.style.color = 'var(--status-green)';
+            hintEl.textContent = `Сертификат №${number} внесён в базу (${formatMoney(amount)}). Теперь впишите сумму и нажмите «+ Добавить».`;
+            if(onCreated) onCreated(cert);
+          }catch(e){ btn.disabled = false; btn.textContent = 'Сохранить сертификат'; err.textContent = 'Не удалось сохранить — проверьте интернет и попробуйте ещё раз.'; }
+        };
+        setTimeout(()=>{ const a = q('.cin-amount'); if(a) a.focus(); }, 30);
+      };
     }
 
     // списание с сертификата в оплату мероприятия — опционально помечается конкретным гостем (guestId)
@@ -45540,7 +45942,11 @@
         // сначала пробуем точный выбор из списка (по id, надёжно различает дубли номеров),
         // и только если строка не совпала ни с одной подписью — терпимо ищем по номеру (сработает, если номер уникален)
         const resolved = resolveCertFromSearch(certAttachSearch.value.trim(), certAttachIdHidden.value);
-        if(resolved.error){ certAttachHint.textContent = resolved.error; return; }
+        if(resolved.error){
+          certAttachHint.textContent = resolved.error;
+          if(resolved.notFound && certAttachSearch.value.trim()) showInlineCertCreate(certAttachHint, certAttachSearch.value.trim(), (c)=>{ certAttachSearch.value = certPickerLabel(c); certAttachIdHidden.value = c.id; if(!certAttachAmount.value) certAttachAmount.focus(); });
+          return;
+        }
         const cert = resolved.cert;
         const amount = parseInt(certAttachAmount.value) || 0;
         if(amount <= 0){ certAttachHint.textContent = 'Впишите сумму больше нуля.'; return; }
@@ -46537,7 +46943,7 @@
       grid:{ show:false, title:'Размер холста', guests:'', note:'', cols:[] }, cardPrices:true, slots:{ show:false, text:'', for:'' }, msg:'', msgManual:false,
       dirLabel:'Выберите мастер-класс', dirs:[blankDir()],
       prices:[blankPrice(true)],
-      notes:{}, noteCustom:'', footer: defaultFooter()
+      notes:{}, noteTx:{}, noteCustom:'', company:'', footer: defaultFooter()
     };
   }
   // приводим старые/чужие черновики к текущей схеме
@@ -46551,7 +46957,7 @@
     return d;
   }
   function stripPhotos(d){ return JSON.parse(JSON.stringify(d, (k,v)=> (k==='photos'||k==='faces') ? undefined : v)); }
-  function hydrate(d){ d.dirs.forEach(x=>{ x.photos=[null,null]; x.faces=[null,null]; if(!Array.isArray(x.pos)) x.pos=[null,null]; if(!Array.isArray(x.fit)) x.fit=[false,false]; if(!Array.isArray(x.bid)) x.bid=[null,null]; }); return d; }
+  function hydrate(d){ d.dirs.forEach(x=>{ x.photos=[null,null]; x.faces=[null,null]; if(!Array.isArray(x.zoom)) x.zoom=[null,null]; if(!Array.isArray(x.posX)) x.posX=[null,null]; if(!Array.isArray(x.pos)) x.pos=[null,null]; if(!Array.isArray(x.fit)) x.fit=[false,false]; if(!Array.isArray(x.bid)) x.bid=[null,null]; }); return d; }
 
   // ---------- фотобанк направлений ----------
   // Фото, загруженное в направление, сохраняется на сервере и в следующий раз подставляется само:
@@ -46601,7 +47007,7 @@
     }
     if(remove){ try{ await window.storage.delete(PHOTO_PREFIX+id, true); }catch(e){} delete photoSrc[id]; }
   }
-  function setSlot(d,j,p,src){ d.photos[j]=src; d.bid[j]=p.id; d.faces[j]=(p.faces===undefined?null:p.faces); d.pos[j]=(p.pos==null?null:p.pos); d.fit[j]=!!p.fit; }
+  function setSlot(d,j,p,src){ if(d.zoom) d.zoom[j]=null; if(d.posX) d.posX[j]=null; d.photos[j]=src; d.bid[j]=p.id; d.faces[j]=(p.faces===undefined?null:p.faces); d.pos[j]=(p.pos==null?null:p.pos); d.fit[j]=!!p.fit; }
   // заполнить пустые слоты направления из фотобанка; bid '-' — слот очищен вручную, не трогаем
   async function fillFromBank(d, replace){
     const keys = bankKeys(d); if(!keys.length) return false;
@@ -46678,6 +47084,8 @@
   // ---- подбор ----
   const stem = w => w.length > 5 ? w.slice(0,5) : w;
   const stems = s => new Set(normName(s).split(' ').filter(w=>w.length>=3 || /\d/.test(w)).map(stem));
+  // папка подходит, если все её слова есть в названии направления: «01 Керамика» ↔ «Керамика: ручная лепка»
+  function folderMatch(name, folder){ const A = stems(name), B = stems(folder); if(!A.size || !B.size) return 0; let c = 0; B.forEach(x=>{ if(A.has(x)) c++; }); return c === B.size ? 0.8 + 0.2*Math.min(1, B.size/A.size) : nameScore(name, folder); }
   function nameScore(a, b){ const A=stems(a), B=stems(b); if(!A.size||!B.size) return 0; let c=0; A.forEach(x=>{ if(B.has(x)) c++; }); return c/Math.max(A.size,B.size); }
   function sizeTokens(s){ const t=new Set(); const str=String(s||'').toLowerCase().replace(/ё/g,'е');
     (str.match(/\d+\s*[×xх*]\s*\d+/g)||[]).forEach(m=>t.add(m.replace(/\s/g,'').replace(/[xх*]/g,'×')));
@@ -46694,7 +47102,7 @@
     const fmt = normName(cx && cx.fmt ? cx.fmt : formatOf(D.occasion)), aud = cx ? (cx.aud||'') : audOf(), want = sizeTokens(dirVariantText(d));
     const scored = [];
     driveIdx.forEach(f=>{
-      const ns = Math.max(nameScore(d.name, f.dir), f.variant ? nameScore(d.name, f.dir+' '+f.variant) : 0);
+      const ns = Math.max(folderMatch(d.name, f.dir), d.ref ? folderMatch(d.ref, f.dir) : 0, f.variant ? nameScore(d.name, f.dir+' '+f.variant) : 0);
       if(ns <= 0.5) return;
       let sc = ns*10;
       if(normName(f.format)===fmt) sc += 4;
@@ -46769,7 +47177,7 @@
     const G = D.grid; if(!G || !G.show) return 0;
     const cols = (G.cols||[]).filter(c=> String(c.label||'').trim() || num(c.price)!=null); if(!cols.length) return 0;
     const gs = gridGuests(); let h = 0;
-    if(String(G.title||'').trim()){ if(draw){ ctx.font=`800 30px ${F_HEAD}`; ctx.fillStyle=C.ink; ctx.textBaseline='top'; ctx.fillText(G.title,x+4,y); } h += 52; }
+    if(String(G.title||'').trim()){ if(draw){ ctx.font=`800 30px ${F_HEAD}`; ctx.fillStyle=C.ink; ctx.textBaseline='top'; ctx.fillText(G.title,x+4,y); hitText('grid.title','Заголовок сетки цен',x,y-4,w,42); } h += 52; }
     const per = Math.min(cols.length, cols.length===4 ? 4 : 3), gap = 16, cw = (w - gap*(per-1))/per;
     const dims = c=>{ const m = String(c.label||'').match(/(\d+)\s*[×xх*]\s*(\d+)/); return m ? [+m[1], +m[2]] : null; };
     const hasIcon = cols.some(dims), iconH = hasIcon ? 84 : 0;
@@ -46786,6 +47194,7 @@
           ctx.strokeStyle = C.muted; ctx.lineWidth = 2.5; rr(ctx, mid-iw/2, yy + (72-ih)/2, iw, ih, 4); ctx.stroke(); }
         yy += iconH; }
       textBlock(ctx, String(c.label||''), cx+16, yy, cw-32, `800 24px ${F_HEAD}`, 30, C.ink, true, 'center'); yy += labelH;
+      { const gi=(G.cols||[]).indexOf(c); hit({t:'text',x:cx,y:cy,w:cw,h:cardH,fields:[{path:'grid.cols.'+gi+'.label',label:'Вариант (например, Холст 30×40)'},{path:'grid.cols.'+gi+'.price',label:'Цена с человека, ₽'}]}); }
       if(hasIcon){ if(dm){ ctx.font=`500 15px ${F_BODY}`; ctx.fillStyle=C.muted; ctx.textAlign='center'; ctx.textBaseline='top'; ctx.fillText('см', mid, yy+2); ctx.textAlign='left'; } yy += 22; }
       yy += 12; const pv = num(c.price);
       if(pv != null){ ctx.textBaseline='top'; ctx.font=`800 30px ${F_PRICE}`; const a = fmt(pv)+' ₽'; const aw = ctx.measureText(a).width; ctx.font=`500 16px ${F_BODY}`; const u = ' / чел.'; const uw = ctx.measureText(u).width;
@@ -46796,7 +47205,7 @@
         gs.forEach(n=>{ const t = gridTotal(c,n); ctx.fillText(n+' '+gw(n)+(t!=null ? ' — '+fmt(t)+' ₽' : ''), mid, yy); yy += 27; }); ctx.textAlign='left'; }
     });
     h += Math.ceil(cols.length/per)*(cardH+gap) - gap;
-    if(String(G.note||'').trim()){ h += 16; h += textBlock(ctx, G.note, x, y+h, w, `500 17px ${F_BODY}`, 24, C.muted, draw, 'center'); }
+    if(String(G.note||'').trim()){ h += 16; const a = textBlock(ctx, G.note, x, y+h, w, `500 17px ${F_BODY}`, 24, C.muted, draw, 'center'); if(draw) hitText('grid.note','Подпись под сеткой',x,y+h-3,w,a+6,{multi:true}); h += a; }
     return h;
   }
 
@@ -46832,7 +47241,7 @@
     const S = D.slots||{}; const t = String(S.text||'').trim(); if(!S.show || !t) return 0;
     const iw = w - 58 - 28, th = textBlock(ctx,t,0,0,iw,`700 20px ${F_BODY}`,28,C.ink,false), h = th + 36;
     if(draw){ ctx.fillStyle='#fff'; rr(ctx,x,y,w,h,24); ctx.fill(); ctx.fillStyle='#7FA65E'; ctx.beginPath(); ctx.arc(x+32,y+h/2,9,0,Math.PI*2); ctx.fill();
-      textBlock(ctx,t,x+58,y+18,iw,`700 20px ${F_BODY}`,28,C.ink,true); }
+      textBlock(ctx,t,x+58,y+18,iw,`700 20px ${F_BODY}`,28,C.ink,true); hitText('slots.text','Свободное время',x,y,w,h,{multi:true}); }
     return h;
   }
 
@@ -47038,6 +47447,7 @@
     if(!D.msgManual){ try{ D.msg = genMsg(); const ta = document.querySelector('#kpgen-host [data-msg]'); if(ta && document.activeElement !== ta) ta.value = D.msg; }catch(e){} }
     try{ localStorage.setItem(LS_KEY, JSON.stringify(stripPhotos(D))); }catch(e){}
     clearTimeout(syncTimer); syncTimer = setTimeout(syncDraft, 2500);
+    try{ histPush(); }catch(e){}
   }
   const hasContent = d => !!(d.client || d.kpId || d.dirs.some(x=>x.name||x.desc) || d.prices.some(p=>p.price) || d.date);
   const esc = s => String(s==null?'':s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -47063,6 +47473,9 @@
   async function refreshLists(){
     try{ const [a,b] = await Promise.all([getMap(DRAFTS_KEY), getMap(TPL_KEY)]); drafts=a; templates=b; serverOk=true; }
     catch(e){ serverOk=false; drafts = drafts||{}; templates = templates||{}; }
+    try{ kpSets = await getMap(SETS_KEY); }catch(e){ kpSets = kpSets||{}; }
+    try{ kpSent = await getMap(SENT_KEY); }catch(e){ kpSent = kpSent||{}; }
+    try{ const r = await window.storage.get(REQ_KEY, true); if(r){ kpReq = JSON.parse(r.value)||''; try{ localStorage.setItem('kpgen_req', kpReq); }catch(e){} } }catch(e){}
   }
   async function syncDraft(){
     if(!hasContent(D)) return;
@@ -47091,7 +47504,7 @@
   async function newDraft(){ await syncDraft(); switchTo(defaults()); rerenderForm(); }
   function templateData(d){
     const c = stripPhotos(d);
-    ['id','createdAt','updatedAt','by','client','kpId','leadId','date','dateIso','clientName','reqTime','msg','msgManual','tplName','slots'].forEach(k=>delete c[k]);
+    ['id','createdAt','updatedAt','by','client','company','kpId','leadId','date','dateIso','clientName','reqTime','msg','msgManual','tplName','slots'].forEach(k=>delete c[k]);
     if(c.footer){ delete c.footer.validUntil; delete c.footer.manager; delete c.footer.phone; }
     return c;
   }
@@ -47209,7 +47622,8 @@
   // попали внутрь с запасом сверху; без лиц — смещение к верхней трети (лица обычно там).
   // ph.pos (0..100) — ручной сдвиг менеджера, ph.fit — показать фото целиком.
   function cropRect(img,w,h,ph){
-    const s=Math.max(w/img.width,h/img.height), sw=w/s, sh=h/s;
+    const z=Math.max(1,Math.min(3,(ph&&+ph.zoom)||1));
+    const s=Math.max(w/img.width,h/img.height)*z, sw=w/s, sh=h/s;
     const slackX=img.width-sw, slackY=img.height-sh;
     let fx=slackX/2, fy=slackY*0.3;
     const f=ph&&ph.faces;
@@ -47219,7 +47633,8 @@
       const pad=Math.min(fh*0.5, sh*0.10);
       fy = top-pad;
     }
-    if(ph&&ph.pos!=null){ const k=ph.pos/100; if(slackY>1) fy=slackY*k; if(slackX>1) fx=slackX*k; }
+    if(ph&&ph.pos!=null){ const k=ph.pos/100; if(slackY>1) fy=slackY*k; if(slackX>1 && ph.posX==null && z===1) fx=slackX*k; }
+    if(ph&&ph.posX!=null&&slackX>1) fx=slackX*ph.posX/100;
     fx=Math.max(0,Math.min(slackX,fx)); fy=Math.max(0,Math.min(slackY,fy));
     return [fx,fy,sw,sh];
   }
@@ -47265,7 +47680,10 @@
     return items.length ? (cy-y)+o.h : 0;
   }
   const tagsOf = d => String(d.tags||'').split(/;|,(?!\d)/).map(s=>s.trim()).filter(Boolean);
-  const photosOf = d => (d.photos||[]).map((p,i)=>p?{src:p,pos:(d.pos||[])[i],fit:(d.fit||[])[i],faces:(d.faces||[])[i],j:i,dirName:d.name}:null).filter(Boolean);
+  const photosOf = d => (d.photos||[]).map((p,i)=>p?{src:p,pos:(d.pos||[])[i],posX:(d.posX||[])[i],zoom:(d.zoom||[])[i],fit:(d.fit||[])[i],faces:(d.faces||[])[i],j:i,dirName:d.name}:null).filter(Boolean);
+  // ---------- правка прямо на картинке: зоны, по которым можно нажать (только в превью) ----------
+  function hit(r){ if(renderCtx.preview && renderCtx.hits) renderCtx.hits.push(r); }
+  function hitText(path,label,x,y,w,h,opt){ hit(Object.assign({t:'text',x,y,w,h,fields:[{path,label}]},opt||{})); }
   function fmtDateRu(iso){ if(!iso) return ''; try{ return new Date(iso+'T00:00:00').toLocaleDateString('ru-RU',{day:'numeric',month:'long'}); }catch(e){ return iso; } }
 
   // ---------- макет: один проход считает высоту, второй рисует; breaks — места, где можно резать на карточки ----------
@@ -47295,24 +47713,27 @@
       if(occ){
         yy+=14; ctx.font=`700 19px ${F_HEAD}`; const pw=ctx.measureText(occ).width+52;
         ctx.strokeStyle='rgba(255,255,255,.85)'; ctx.lineWidth=2; rr(ctx,(W-pw)/2,yy,pw,42,21); ctx.stroke();
-        ctx.fillStyle='#fff'; ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.fillText(occ,W/2,yy+22); ctx.textAlign='left'; yy+=42;
+        ctx.fillStyle='#fff'; ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.fillText(occ,W/2,yy+22); ctx.textAlign='left'; hitText('occasion','Повод (плашка сверху)',(W-pw)/2,yy,pw,42); yy+=42;
       }
       yy+=16; ctx.font=`800 ${ts}px ${F_HEAD}`; ctx.fillStyle='#fff'; ctx.textAlign='center'; ctx.textBaseline='top';
       titleLines.forEach((l,k)=>ctx.fillText(l,W/2,yy+k*Math.round(ts*1.12))); ctx.textAlign='left';
+      hit({t:'text', x:PAD, y:yy-6, w:CW, h:titleLines.length*Math.round(ts*1.12)+10, fields:[{path:'title1',label:'Заголовок, строка 1'},{path:'title2',label:'Заголовок, строка 2'}]});
     }
     y=headH+10;
-    const chips=[D.date, guestsChip(), D.duration, D.chipExtra].map(s=>String(s||'').trim()).filter(Boolean);
+    const chipSrc=[['date',D.date,'Дата (как написано на картинке)'],['guests',guestsChip(),'Гостей (число или «2–3»)'],['duration',D.duration,'Длительность'],['chipExtra',D.chipExtra,'Доп. плашка (возраст, формат…)']].map(a=>[a[0],String(a[1]||'').trim(),a[2]]).filter(a=>a[1]);
+    const chips=chipSrc.map(a=>a[1]);
     if(chips.length){
       ctx.font=`600 20px ${F_BODY}`; const widths=chips.map(c=>ctx.measureText(c).width+44); const tot=widths.reduce((a,b)=>a+b,0)+14*(chips.length-1);
-      if(draw){ let cx=(W-Math.min(tot,CW))/2; chips.forEach((c,k)=>{ ctx.fillStyle='#fff'; rr(ctx,cx,y,widths[k],48,24); ctx.fill(); ctx.fillStyle=C.ink; ctx.textBaseline='middle'; ctx.fillText(c,cx+22,y+25); cx+=widths[k]+14; }); }
+      if(draw){ let cx=(W-Math.min(tot,CW))/2; chips.forEach((c,k)=>{ ctx.fillStyle='#fff'; rr(ctx,cx,y,widths[k],48,24); ctx.fill(); ctx.fillStyle=C.ink; ctx.textBaseline='middle'; ctx.fillText(c,cx+22,y+25);
+        const ck=chipSrc[k][0]; hit({t:'text',x:cx,y,w:widths[k],h:48,fields:[{path:ck,label:chipSrc[k][2], val: ck==='guests'? String(D.guests||'') : undefined}]}); cx+=widths[k]+14; }); }
       y+=48+24;
     }
-    if(String(D.lead||'').trim()){ y+=textBlock(ctx,D.lead,PAD+30,y,CW-60,`500 21px ${F_BODY}`,30,'#3C4430',draw,'center')+22; }
+    if(String(D.lead||'').trim()){ const lh=textBlock(ctx,D.lead,PAD+30,y,CW-60,`500 21px ${F_BODY}`,30,'#3C4430',draw,'center'); if(draw) hitText('lead','Текст под плашками',PAD+30,y,CW-60,lh,{multi:true}); y+=lh+22; }
     { const sh=slotBlock(ctx,PAD,y,CW,draw); if(sh) y+=sh+22; }
     br(y-8);
     const dirs=D.dirs.filter(d=>d.name||d.desc||photosOf(d).length);
     if(dirs.length){
-      if(D.dirLabel){ if(draw){ ctx.font=`700 17px ${F_HEAD}`; ctx.fillStyle=C.muted; ctx.textBaseline='top'; ctx.fillText(String(D.dirLabel).toUpperCase(),PAD+4,y); } y+=34; }
+      if(D.dirLabel){ if(draw){ ctx.font=`700 17px ${F_HEAD}`; ctx.fillStyle=C.muted; ctx.textBaseline='top'; ctx.fillText(String(D.dirLabel).toUpperCase(),PAD+4,y); hitText('dirLabel','Подпись над направлениями',PAD,y-4,ctx.measureText(String(D.dirLabel).toUpperCase()).width+12,28); } y+=34; }
       const cards=[]; for(let k=0;k<dirs.length;k++){ const last = k===dirs.length-1 && dirs.length%2===1; cards.push({d:dirs[k], wide: dirs.length===1 || last}); }
       let k=0;
       while(k<cards.length){
@@ -47326,9 +47747,9 @@
     { const gh=gridBlock(ctx,PAD,y+8,CW,draw); if(gh){ y+=gh+30; br(y-8); } }
     const prices=D.prices.filter(p=>p.label||priceValue(p)!=null);
     if(prices.length){ y+=4; y+=priceBlock(ctx,prices,PAD,y,CW,draw)+16; br(y-8); }
-    const notes=NOTES().filter(n=>D.notes[n.id]).map(n=>n.text); if(String(D.noteCustom||'').trim()) notes.push(D.noteCustom.trim());
-    notes.forEach(t=>{ const h=textBlock(ctx,t,PAD+28,0,CW-56,`500 18px ${F_BODY}`,26,C.ink,false)+40;
-      if(draw){ ctx.fillStyle=C.soft; rr(ctx,PAD,y,CW,h,22); ctx.fill(); textBlock(ctx,t,PAD+28,y+20,CW-56,`500 18px ${F_BODY}`,26,C.ink,true); }
+    const notesL=NOTES().filter(n=>D.notes[n.id]).map(n=>({t: String(((D.noteTx||{})[n.id])||'').trim() || n.text, path:'noteTx.'+n.id, def:n.text})); if(String(D.noteCustom||'').trim()) notesL.push({t:D.noteCustom.trim(), path:'noteCustom'});
+    notesL.forEach(nt=>{ const t=nt.t; const h=textBlock(ctx,t,PAD+28,0,CW-56,`500 18px ${F_BODY}`,26,C.ink,false)+40;
+      if(draw){ ctx.fillStyle=C.soft; rr(ctx,PAD,y,CW,h,22); ctx.fill(); textBlock(ctx,t,PAD+28,y+20,CW-56,`500 18px ${F_BODY}`,26,C.ink,true); hit({t:'text',x:PAD,y,w:CW,h,multi:true,fields:[{path:nt.path,label:'Примечание',val:t,def:nt.def}]}); }
       y+=h+12; br(y-6); });
     const F=D.footer||{};
     if(F.show){ const h=footerBlock(ctx,PAD,y+6,CW,draw); if(h){ y+=h+18; br(y-8); } }
@@ -47346,22 +47767,24 @@
     const valH = valid ? textBlock(ctx,valid,x+32,0,iw,`500 17px ${F_BODY}`,25,'#fff',false) : 0;
     h += whoH + (who&&valid?6:0) + valH + 28;
     if(draw){ ctx.fillStyle=C.dark; rr(ctx,x,y,w,h,26); ctx.fill(); let yy=y+28;
-      if(cta){ textBlock(ctx,cta,x+32,yy,iw,`700 22px ${F_HEAD}`,31,'#fff',true); yy+=ctaH+((who||valid)?14:0); }
-      if(who){ textBlock(ctx,who,x+32,yy,iw,`600 19px ${F_BODY}`,27,'#fff',true); yy+=whoH+(valid?6:0); }
-      if(valid){ textBlock(ctx,valid,x+32,yy,iw,`500 17px ${F_BODY}`,25,C.yellow,true); }
+      if(cta){ textBlock(ctx,cta,x+32,yy,iw,`700 22px ${F_HEAD}`,31,'#fff',true); hitText('footer.cta','Призыв внизу',x+20,yy-4,w-40,ctaH+6,{multi:true}); yy+=ctaH+((who||valid)?14:0); }
+      if(who){ textBlock(ctx,who,x+32,yy,iw,`600 19px ${F_BODY}`,27,'#fff',true); hit({t:'text',x:x+20,y:yy-4,w:w-40,h:whoH+6,fields:[{path:'footer.manager',label:'Менеджер'},{path:'footer.phone',label:'Телефон'}]}); yy+=whoH+(valid?6:0); }
+      if(valid){ textBlock(ctx,valid,x+32,yy,iw,`500 17px ${F_BODY}`,25,C.yellow,true); hit({t:'text',x:x+20,y:yy-4,w:w-40,h:valH+6,fields:[{path:'footer.validUntil',label:'Предложение действует до',type:'date'}]}); }
     }
     return h;
   }
   function cardBody(ctx,d,x,y,w,draw){
-    let h=0;
-    h+=textBlock(ctx,d.name,x,y+h,w,`800 23px ${F_HEAD}`,30,C.ink,draw)+8;
-    if(d.desc) h+=textBlock(ctx,d.desc,x,y+h,w,`400 17.5px ${F_BODY}`,25,C.text,draw)+10;
-    const t=tagsOf(d); if(t.length) h+=pills(ctx,t,x,y+h,w,draw)+10;
-    if(D.cardPrices!==false && String(d.price||'').trim()){ ctx.font=`800 26px ${F_PRICE}`; if(draw){ ctx.fillStyle=C.ink; ctx.textBaseline='top'; ctx.fillText(d.price,x,y+h+4); } h+=40; }
+    let h=0; const di=D.dirs.indexOf(d), P='dirs.'+di+'.';
+    { const a=textBlock(ctx,d.name,x,y+h,w,`800 23px ${F_HEAD}`,30,C.ink,draw); if(draw) hitText(P+'name','Название направления',x-6,y+h-4,w+12,a+6); h+=a+8; }
+    if(d.desc){ const a=textBlock(ctx,d.desc,x,y+h,w,`400 17.5px ${F_BODY}`,25,C.text,draw); if(draw) hitText(P+'desc','Описание',x-6,y+h-3,w+12,a+6,{multi:true}); h+=a+10; }
+    const t=tagsOf(d); if(t.length){ const a=pills(ctx,t,x,y+h,w,draw); if(draw) hitText(P+'tags','Плашки (через запятую)',x-4,y+h-3,w+8,a+6); h+=a+10; }
+    if(D.cardPrices!==false && String(d.price||'').trim()){ ctx.font=`800 26px ${F_PRICE}`; if(draw){ ctx.fillStyle=C.ink; ctx.textBaseline='top'; ctx.fillText(d.price,x,y+h+4); hitText(P+'price','Цена в карточке',x-6,y+h,Math.min(w+12,ctx.measureText(d.price).width+16),36); } h+=40; }
     return h;
   }
   function photoArea(ctx,d,x,y,w,h,draw,r){
-    if(!draw) return; const ph=photosOf(d);
+    if(!draw) return; const ph=photosOf(d); const di=D.dirs.indexOf(d);
+    if(ph.length===1){ hit({t:'photo',x,y,w,h,di,j:ph[0].j}); }
+    else if(ph.length>1){ const hw=(w-6)/2; hit({t:'photo',x,y,w:hw,h,di,j:ph[0].j}); hit({t:'photo',x:x+hw+6,y,w:hw,h,di,j:ph[1].j}); }
     if(ph.length===1){ cover(ctx,getImg(ph[0].src),x,y,w,h,ph[0],r); return; }
     ctx.save(); rr(ctx,x,y,w,h,r); ctx.clip(); const hw=(w-6)/2;
     cover(ctx,getImg(ph[0].src),x,y,hw,h,ph[0],0); cover(ctx,getImg(ph[1].src),x+hw+6,y,hw,h,ph[1],0); ctx.restore();
@@ -47369,14 +47792,14 @@
   // карточка без фото рисуется текстовой — серой плашки «добавьте фото» на картинке больше не бывает
   function colCard(ctx,d,x,y,w,draw,fixedH){
     const PH=photosOf(d).length?300:0, top=PH?PH+20:26, bodyH=cardBody(ctx,d,x+22,y+top,w-44,false), h=fixedH||top+bodyH+14;
-    if(draw){ ctx.fillStyle=C.card; rr(ctx,x,y,w,h,24); ctx.fill(); if(PH){ ctx.save(); rr(ctx,x,y,w,h,24); ctx.clip(); photoArea(ctx,d,x,y,w,PH,true,0); ctx.restore(); } cardBody(ctx,d,x+22,y+top,w-44,true); }
+    if(draw){ hit({t:'card',x,y,w,h,di:D.dirs.indexOf(d)}); ctx.fillStyle=C.card; rr(ctx,x,y,w,h,24); ctx.fill(); if(PH){ ctx.save(); rr(ctx,x,y,w,h,24); ctx.clip(); photoArea(ctx,d,x,y,w,PH,true,0); ctx.restore(); } cardBody(ctx,d,x+22,y+top,w-44,true); }
     return h;
   }
   function wideCard(ctx,d,x,y,w,draw){
     if(!photosOf(d).length){ const bodyH=cardBody(ctx,d,x+32,y+28,w-64,false), h=bodyH+42;
-      if(draw){ ctx.fillStyle=C.card; rr(ctx,x,y,w,h,26); ctx.fill(); cardBody(ctx,d,x+32,y+28,w-64,true); } return h; }
+      if(draw){ hit({t:'card',x,y,w,h,di:D.dirs.indexOf(d)}); ctx.fillStyle=C.card; rr(ctx,x,y,w,h,26); ctx.fill(); cardBody(ctx,d,x+32,y+28,w-64,true); } return h; }
     const PW=Math.round(w*0.45), bodyH=cardBody(ctx,d,x+PW+28,y+28,w-PW-56,false), h=Math.max(300,bodyH+50);
-    if(draw){ ctx.fillStyle=C.card; rr(ctx,x,y,w,h,26); ctx.fill(); ctx.save(); rr(ctx,x,y,w,h,26); ctx.clip(); photoArea(ctx,d,x,y,PW,h,true,0); ctx.restore();
+    if(draw){ hit({t:'card',x,y,w,h,di:D.dirs.indexOf(d)}); ctx.fillStyle=C.card; rr(ctx,x,y,w,h,26); ctx.fill(); ctx.save(); rr(ctx,x,y,w,h,26); ctx.clip(); photoArea(ctx,d,x,y,PW,h,true,0); ctx.restore();
       const off=Math.max(28,(h-bodyH)/2); cardBody(ctx,d,x+PW+28,y+off,w-PW-56,true); }
     return h;
   }
@@ -47387,6 +47810,7 @@
         ctx.textBaseline='alphabetic'; ctx.fillStyle=C.ink; ctx.font=`800 46px ${F_PRICE}`; const v=(pv!=null?fmt(pv)+' ₽':''); ctx.fillText(v,x+32,y+62);
         const vw=ctx.measureText(v).width; ctx.font=`700 22px ${F_PRICE}`; ctx.fillText(pv!=null?(p.unit||''):'',x+32+vw+12,y+62);
         ctx.font=`500 19px ${F_BODY}`; ctx.fillStyle='#3A3A2A'; ctx.fillText(p.label||'',x+32,y+94);
+        { const pi=D.prices.indexOf(p); hit({t:'text',x,y,w,h,fields:[{path:'prices.'+pi+'.price',label:'Цена, ₽'},{path:'prices.'+pi+'.unit',label:'Подпись к цене (за гостя / за всех…)'},{path:'prices.'+pi+'.label',label:'Описание строки'}]}); }
         if(tot){ const parts=tot.split(' за '); ctx.textAlign='right';
           if(parts.length>1){ ctx.font=`800 30px ${F_PRICE}`; ctx.fillStyle=C.ink; ctx.fillText(parts[0],x+w-32,y+58); ctx.font=`500 19px ${F_PRICE}`; ctx.fillStyle='#3A3A2A'; ctx.fillText('за '+parts.slice(1).join(' за '),x+w-32,y+88); }
           else { ctx.font=`500 19px ${F_PRICE}`; ctx.fillStyle='#3A3A2A'; ctx.fillText(tot,x+w-32,y+62); }
@@ -47397,6 +47821,7 @@
     const rowH=78, h=28+prices.length*rowH+12;
     if(draw){ ctx.fillStyle=C.card; rr(ctx,x,y,w,h,26); ctx.fill();
       prices.forEach((p,i)=>{ const ry=y+20+i*rowH, pv=priceValue(p);
+        { const pi=D.prices.indexOf(p); hit({t:'text',x:x+12,y:ry,w:w-24,h:rowH-6,fields:[{path:'prices.'+pi+'.label',label:'Название строки'},{path:'prices.'+pi+'.price',label:'Цена, ₽'},{path:'prices.'+pi+'.unit',label:'Подпись к цене'}]}); }
         if(p.hl){ ctx.fillStyle=C.yellow; rr(ctx,x+12,ry,w-24,rowH-6,18); ctx.fill(); }
         else if(i>0){ ctx.fillStyle='rgba(46,52,39,.10)'; ctx.fillRect(x+30,ry-3,w-60,1.5); }
         ctx.textBaseline='alphabetic'; ctx.fillStyle=C.ink; ctx.font=`${p.kind==='sum'?800:600} 20px ${p.kind==='sum'?F_HEAD:F_BODY}`; ctx.fillText(p.label||'',x+32,ry+(totalText(p)?33:43));
@@ -47438,12 +47863,14 @@
     if(D.slots && D.slots.show && String(D.slots.text||'').trim() && D.slots.for && D.slots.for !== slotSig()) add('warn','Свободное время проверялось для другой даты, числа гостей или длительности — нажмите «🔎 Проверить расписание»');
     if(D.slots && D.slots.show && !D.slots.for && String(D.slots.text||'').trim()) add('warn','Свободное время вписано вручную — убедитесь, что оно свободно в расписании');
     if(!fontsOk) add('warn','Фирменные шрифты не загрузились — картинка будет со стандартным шрифтом. Обновите страницу');
+    try{ textIssues().forEach(x=> out.push(x)); }catch(e){}
     return out;
   }
   function issuesHtml(list){
-    if(!list.length) return '<div class="kpg-ok">✓ Проверка пройдена — можно отправлять</div>';
+    const spNote = spellStatus==='fail' ? '<div class="kpg-hint" style="margin-top:4px">🔤 Орфография сейчас не проверена — нет связи с Яндекс Спеллером.</div>' : (spellStatus==='ok' ? '<div class="kpg-hint" style="margin-top:4px">🔤 Орфография проверена Яндекс Спеллером.</div>' : '');
+    if(!list.length) return '<div class="kpg-ok">✓ Проверка пройдена — можно отправлять</div>' + spNote;
     const errs=list.filter(x=>x.level==='err').length;
-    return `<div class="kpg-iss ${errs?'kpg-iss-err':''}"><b>${errs?'Перед отправкой поправьте':'Проверьте перед отправкой'}:</b>${list.map(x=>`<div>${x.level==='err'?'⛔':'⚠'} ${esc(x.text)}</div>`).join('')}</div>`;
+    return `<div class="kpg-iss ${errs?'kpg-iss-err':''}"><b>${errs?'Перед отправкой поправьте':'Проверьте перед отправкой'}:</b>${list.map(x=>`<div>${x.level==='err'?'⛔':'⚠'} ${esc(x.text)}${x.spell && x.si>=0 ? ` <span class="kpg-sp">${lastSpell[x.si] && lastSpell[x.si].s.length ? `<button type="button" class="kpg-btn kpg-sm" data-spfix="${x.si}">Исправить</button>` : ''}<button type="button" class="kpg-btn kpg-sm" data-spskip="${x.si}" title="Не считать ошибкой в этот раз">Пропустить</button><button type="button" class="kpg-btn kpg-sm" data-spadd="${x.si}" title="Добавить в общий словарь — у всех менеджеров перестанет считаться ошибкой">📖 В словарь</button></span>` : ''}</div>`).join('')}${list.filter(x=>x.spell && x.si>=0 && lastSpell[x.si] && lastSpell[x.si].s.length).length>1?'<div style="margin-top:6px"><button type="button" class="kpg-btn kpg-sm" data-spfixall="1">🔤 Исправить все опечатки</button></div>':''}${list.some(x=>x.fix)?'<div style="margin-top:6px"><button type="button" class="kpg-btn kpg-sm" data-kpfixall="1">🧹 Исправить пробелы, раскладку и формат цен</button></div>':''}${spNote}</div>`;
   }
   function showIssues(){ const el=document.getElementById('kpg-issues'); if(el) el.innerHTML=issuesHtml(lastIssues); const s=document.getElementById('kpg-flash'); if(s) s.innerHTML = flash ? `<div class="kpg-flash">${esc(flash)}</div>` : ''; }
 
@@ -47459,8 +47886,9 @@
     const H=Math.ceil(layout(m,false,breaks));
     cv.width=W*SCALE; cv.height=H*SCALE;
     const ctx=cv.getContext('2d'); ctx.setTransform(SCALE,0,0,SCALE,0,0);
-    renderCtx={preview:!!preview, issues:[]};
+    renderCtx={preview:!!preview, issues:[], hits:[]};
     layout(ctx,true,null);
+    if(preview) lastHits = renderCtx.hits;
     return { H, breaks, faceIssues: renderCtx.issues };
   }
   // нарезка на карточки 1080×1350 по границам блоков
@@ -47500,7 +47928,13 @@
     const cv=document.createElement('canvas');
     const r=await renderLong(cv, true);
     lastIssues = r.faceIssues.concat(validate());
+    try{ lastSpell = spellIssuesNow(); lastIssues = lastIssues.concat(lastSpell.slice(0,10).map((e,i)=>({ level:'warn', spell:true, si:i, text:`Орфография: «${e.word}»${e.s.length ? ' → '+e.s.join(' / ') : ' — нет в словаре'} (${e.label})` }))); if(lastSpell.length>10) lastIssues.push({ level:'warn', spell:true, si:-1, text:`…и ещё опечаток: ${lastSpell.length-10}` }); spellSchedule(); }catch(e){}
     host.innerHTML='';
+    if(D !== histOwner) histReset();
+    { const hint=document.createElement('div'); hint.className='kpg-inl-hint';
+      hint.innerHTML='<span>✏️ Нажмите на любой текст или фото на картинке — поправите на месте. Фото можно тянуть вверх-вниз, у карточки — ↑ ↓ ⇄ ✕.</span><span class="kpg-undo"><button type="button" class="kpg-btn kpg-sm" data-kpundo title="Отменить (Ctrl+Z)">↶ Отменить</button><button type="button" class="kpg-btn kpg-sm" data-kpredo title="Вернуть (Ctrl+Shift+Z)">↷ Вернуть</button></span>';
+      host.appendChild(hint); hint.querySelector('[data-kpundo]').onclick = kpUndo; hint.querySelector('[data-kpredo]').onclick = kpRedo; histBtns(); }
+    inlAttach(host);
     if(view==='pages'){
       const pg=paginate(r.H, r.breaks); lastPages = pg;
       pg.forEach((p,i)=>{ const c=pageCanvas(cv,p[0],p[1],p[2],i,pg.length); const wrapEl=document.createElement('div'); wrapEl.className='kpg-page';
@@ -47513,6 +47947,595 @@
       cv.id='kpgen-canvas'; host.appendChild(cv);
     }
     showIssues();
+  }
+  // ===================== правка прямо на картинке =====================
+  let lastHits = [], inlPop = null, inlDrag = null;
+  function inlCanvasPoint(cv, clientX, clientY){
+    const r = cv.getBoundingClientRect(); if(!r.width) return null;
+    const k = W / r.width, px = (clientX - r.left)*k, py = (clientY - r.top)*k;
+    const pageEl = cv.closest('.kpg-page');
+    if(pageEl){ const all=[...document.querySelectorAll('#kpgen-prev .kpg-page')]; const pi = all.indexOf(pageEl); const pg = lastPages && lastPages[pi]; if(!pg) return null;
+      const TOP = pg[2] ? 0 : 44; if(py < TOP || py > TOP + (pg[1]-pg[0])) return null; return { x:px, y: pg[0] + py - TOP, k }; }
+    return { x:px, y:py, k };
+  }
+  function inlFind(pt, kind){
+    if(!pt) return null; let best=null;
+    lastHits.forEach(h=>{ if((kind ? h.t===kind : h.t!=='card') && pt.x>=h.x && pt.x<=h.x+h.w && pt.y>=h.y && pt.y<=h.y+h.h){ if(!best || h.w*h.h < best.w*best.h) best=h; } });
+    return best;
+  }
+  function getPathV(path){ const ks=path.split('.'); let o=D; for(const k of ks){ if(o==null) return ''; o=o[k]; } return o==null ? '' : o; }
+  function setPathSafe(path, val){ const ks=path.split('.'); let o=D; for(let i=0;i<ks.length-1;i++){ if(o[ks[i]]==null || typeof o[ks[i]]!=='object') o[ks[i]]={}; o=o[ks[i]]; } o[ks[ks.length-1]]=val; }
+  function inlApplyField(path, val){
+    setPathSafe(path, val);
+    let m;
+    if((m=/^dirs\.(\d+)\.price$/.exec(path))){ const d=D.dirs[+m[1]]; if(d) d.priceManual = !!(d.ref && d.vi!=null); }
+    else if((m=/^prices\.(\d+)\.price$/.exec(path))){ const pr=D.prices[+m[1]]; if(pr && pr.src) pr.manual=true; }
+    else if(path==='guests'){ try{ recalcAll(); }catch(e){} }
+    else if(path==='date'){ /* текст даты на картинке; календарная дата (dateIso) не меняется */ }
+  }
+  function inlClose(apply){ if(!inlPop) return; const p=inlPop; inlPop=null; p.el.remove(); document.removeEventListener('keydown', p.onKey, true); document.removeEventListener('pointerdown', p.onOut, true);
+    if(!apply && p.undo){ p.undo(); }
+    if(apply && p.onApply){ try{ p.onApply(); }catch(e){} }
+    save(); rerenderForm(); scheduleDraw(); }
+  function inlPlace(el, clientX, clientY){
+    document.body.appendChild(el);
+    const r = el.getBoundingClientRect(), vw = window.innerWidth, vh = window.innerHeight;
+    let left = Math.min(Math.max(8, clientX - r.width/2), vw - r.width - 8), top = clientY + 14;
+    if(top + r.height > vh - 8) top = Math.max(8, clientY - r.height - 14);
+    el.style.left = left+'px'; el.style.top = top+'px';
+  }
+  function inlOpenText(h, clientX, clientY){
+    inlClose(true);
+    const before = h.fields.map(f=>[f.path, getPathV(f.path)]);
+    const extraBefore = JSON.stringify({dirs:D.dirs.map(d=>d.priceManual), prices:D.prices.map(p=>p.manual)});
+    const el = document.createElement('div'); el.className='kpg-inl-pop';
+    el.innerHTML = `<div class="kpg-inl-h">✏️ Правка на картинке</div>` + h.fields.map((f,i)=>{
+      const v = f.val!==undefined ? f.val : getPathV(f.path);
+      const long = h.multi || String(v).length > 40;
+      return `<label class="kpg-inl-l">${esc(f.label)}${f.def ? ` <button type="button" class="kpg-btn kpg-sm" data-inldef="${i}" title="Вернуть стандартный текст">↺ стандарт</button>` : ''}</label>` +
+        (f.type==='date' ? `<input class="kpg-in" type="date" data-inl="${i}" value="${esc(v)}">`
+         : long ? `<textarea class="kpg-in" rows="${Math.min(7, Math.max(3, Math.ceil(String(v).length/42)))}" data-inl="${i}">${esc(v)}</textarea>`
+         : `<input class="kpg-in" data-inl="${i}" value="${esc(v)}">`);
+    }).join('') + `<div class="kpg-inl-b"><button type="button" class="kpg-btn kpg-sm" data-inlx>Отмена</button><button type="button" class="kpg-btn kpg-sm kpg-main" data-inlok>Готово</button></div>
+      <div class="kpg-hint" style="margin-top:4px">Меняется сразу на картинке и в форме слева. Enter — готово, Esc — отменить.</div>` + (()=>{ const m=/^dirs\.(\d+)\./.exec(h.fields[0].path); return m ? cardActionsHtml(+m[1]) : ''; })();
+    inlPlace(el, clientX, clientY);
+    { const m=/^dirs\.(\d+)\./.exec(h.fields[0].path); if(m) bindCardActions(el, +m[1], ()=> inlClose(true)); }
+    const inputs = [...el.querySelectorAll('[data-inl]')];
+    inputs.forEach(inp=>{ inp.addEventListener(inp.type==='date'?'change':'input', ()=>{ const f=h.fields[+inp.dataset.inl]; inlApplyField(f.path, inp.value); scheduleDraw(); }); });
+    el.querySelectorAll('[data-inldef]').forEach(b=> b.onclick=()=>{ const i=+b.dataset.inldef, f=h.fields[i]; const inp=inputs[i]; inp.value=f.def; inlApplyField(f.path, ''); scheduleDraw(); });
+    el.querySelector('[data-inlok]').onclick = ()=> inlClose(true);
+    el.querySelector('[data-inlx]').onclick = ()=> inlClose(false);
+    const onKey = e=>{ if(e.key==='Escape'){ e.preventDefault(); inlClose(false); } else if(e.key==='Enter' && e.target.tagName!=='TEXTAREA'){ e.preventDefault(); inlClose(true); } };
+    const onOut = e=>{ if(!el.contains(e.target) && !e.target.closest('#kpgen-prev')) inlClose(true); };
+    document.addEventListener('keydown', onKey, true); document.addEventListener('pointerdown', onOut, true);
+    inlPop = { el, onKey, onOut, undo: ()=>{ before.forEach(([pth,v])=> setPathSafe(pth, v)); try{ const x=JSON.parse(extraBefore); D.dirs.forEach((d,i)=>{ if(i<x.dirs.length) d.priceManual=x.dirs[i]; }); D.prices.forEach((p,i)=>{ if(i<x.prices.length) p.manual=x.prices[i]; }); if(h.fields.some(f=>f.path==='guests')) recalcAll(); }catch(e){} } };
+    setTimeout(()=>{ const f=inputs[0]; if(f){ f.focus(); if(f.select && f.type!=='date') f.select(); } }, 20);
+  }
+  function inlOpenPhoto(h, clientX, clientY){
+    inlClose(true);
+    const d = D.dirs[h.di], j = h.j; if(!d) return;
+    if(!Array.isArray(d.zoom)) d.zoom=[null,null]; if(!Array.isArray(d.posX)) d.posX=[null,null];
+    const undoV = { pos:d.pos[j], posX:d.posX[j], zoom:d.zoom[j], fit:d.fit[j] };
+    const el = document.createElement('div'); el.className='kpg-inl-pop';
+    const zv = Math.round(((d.zoom[j]||1))*100);
+    el.innerHTML = `<div class="kpg-inl-h">🖼 Фото: «${esc(d.name||'направление')}», ${j+1}</div>
+      <label class="kpg-inl-l">↕ Кадр выше / ниже</label><input type="range" min="0" max="100" value="${d.pos[j]==null?50:d.pos[j]}" data-inlpos style="width:100%">
+      <label class="kpg-inl-l">↔ Кадр левее / правее <span class="kpg-hint">· если фото увеличено или широкое</span></label><input type="range" min="0" max="100" value="${d.posX[j]==null?50:d.posX[j]}" data-inlposx style="width:100%">
+      <label class="kpg-inl-l">🔍 Масштаб: <b data-inlzv>${zv}%</b></label><input type="range" min="100" max="250" step="5" value="${zv}" data-inlzoom style="width:100%">
+      <label class="kpg-chk" style="margin-top:4px"><input type="checkbox" data-inlfit ${d.fit[j]?'checked':''}> <span>Показать фото целиком (без обрезки)</span></label>
+      <div class="kpg-inl-b" style="flex-wrap:wrap;justify-content:flex-start">
+        <label class="kpg-btn kpg-sm">📷 Заменить из галереи<input type="file" accept="image/*" data-inlfile hidden></label>
+        ${document.querySelector(`#kpgen-host [data-swap="${h.di}:${j}"]`) ? `<button type="button" class="kpg-btn kpg-sm" data-inlswap>⇄ Другое с Диска</button>` : ''}
+        <button type="button" class="kpg-btn kpg-sm" data-inlauto>↺ Авто</button>
+      </div>
+      <div class="kpg-inl-b"><button type="button" class="kpg-btn kpg-sm" data-inlx>Отмена</button><button type="button" class="kpg-btn kpg-sm kpg-main" data-inlok>Готово</button></div>
+      <div class="kpg-hint" style="margin-top:4px">Фото можно ещё просто потянуть на картинке вверх-вниз. Следите, чтобы лица не обрезались — иначе появится красная рамка.</div>` + cardActionsHtml(h.di);
+    inlPlace(el, clientX, clientY);
+    bindCardActions(el, h.di, ()=> inlClose(true));
+    const q = s=> el.querySelector(s);
+    q('[data-inlpos]').oninput = e=>{ d.pos[j] = +e.target.value; scheduleDraw(); };
+    q('[data-inlposx]').oninput = e=>{ d.posX[j] = +e.target.value; scheduleDraw(); };
+    q('[data-inlzoom]').oninput = e=>{ const z=+e.target.value/100; d.zoom[j] = z>1.001 ? z : null; q('[data-inlzv]').textContent = e.target.value+'%'; scheduleDraw(); };
+    q('[data-inlfit]').onchange = e=>{ d.fit[j] = !!e.target.checked; scheduleDraw(); };
+    q('[data-inlauto]').onclick = ()=>{ d.pos[j]=null; d.posX[j]=null; d.zoom[j]=null; d.fit[j]=false; q('[data-inlpos]').value=50; q('[data-inlposx]').value=50; q('[data-inlzoom]').value=100; q('[data-inlzv]').textContent='100%'; q('[data-inlfit]').checked=false; scheduleDraw(); };
+    q('[data-inlfile]').onchange = e=>{ const f=e.target.files && e.target.files[0]; if(!f) return; const formInp=document.querySelector(`#kpgen-host [data-photo="${h.di}:${j}"]`);
+      inlClose(true);
+      if(formInp && typeof DataTransfer!=='undefined'){ try{ const dt=new DataTransfer(); dt.items.add(f); const fi=document.querySelector(`#kpgen-host [data-photo="${h.di}:${j}"]`) || formInp; fi.files=dt.files; fi.dispatchEvent(new Event('change')); return; }catch(err){} }
+      readPhoto(f).then(src=>{ d.photos[j]=src; d.pos[j]=null; d.posX[j]=null; d.zoom[j]=null; d.faces[j]=null; d.fit[j]=false; d.bid[j]=null; save(); rerenderForm(); detectFaces(src).then(fc=>{ if(d.photos[j]===src){ d.faces[j]=fc||false; rerenderForm(); } }); }); };
+    const sw = q('[data-inlswap]'); if(sw) sw.onclick = ()=>{ inlClose(true); setTimeout(()=>{ const b=document.querySelector(`#kpgen-host [data-swap="${h.di}:${j}"]`); if(b) b.click(); }, 30); };
+    q('[data-inlok]').onclick = ()=> inlClose(true);
+    q('[data-inlx]').onclick = ()=> inlClose(false);
+    const onKey = e=>{ if(e.key==='Escape'){ e.preventDefault(); inlClose(false); } };
+    const onOut = e=>{ if(!el.contains(e.target) && !e.target.closest('#kpgen-prev')) inlClose(true); };
+    document.addEventListener('keydown', onKey, true); document.addEventListener('pointerdown', onOut, true);
+    inlPop = { el, onKey, onOut, onApply: ()=> inlAfterPhotoEdit(d, j), undo: ()=>{ d.pos[j]=undoV.pos; d.posX[j]=undoV.posX; d.zoom[j]=undoV.zoom; d.fit[j]=undoV.fit; } };
+  }
+  function inlAfterPhotoEdit(d, j){ if(d && d.bid[j] && d.bid[j]!=='-' && !String(d.bid[j]).startsWith('g:')) bankPatch(d.bid[j], {pos:d.pos[j], fit:!!d.fit[j]}); }
+  function inlAttach(host){
+    if(host.dataset.inl) return; host.dataset.inl='1';
+    host.addEventListener('pointermove', e=>{
+      const cv = e.target.closest && e.target.closest('canvas'); if(!cv || inlDrag) return;
+      const ipt = inlCanvasPoint(cv, e.clientX, e.clientY);
+      const hh = inlFind(ipt);
+      if(e.pointerType !== 'touch'){ const ch = inlFind(ipt, 'card'); if(ch) showCardBar(cv, ch); else hideCardBar(300); }
+      cv.style.cursor = hh ? (hh.t==='photo' ? 'grab' : 'text') : '';
+      cv.title = hh ? (hh.t==='photo' ? 'Нажмите — настроить фото, или тяните вверх-вниз' : 'Нажмите, чтобы поправить текст') : '';
+    });
+    host.addEventListener('pointerdown', e=>{
+      const cv = e.target.closest && e.target.closest('canvas'); if(!cv) return;
+      const pt = inlCanvasPoint(cv, e.clientX, e.clientY); const hh = inlFind(pt);
+      if(!hh){ const ch = inlFind(pt, 'card'); if(ch) showCardBar(cv, ch); return; }
+      if(hh.t==='photo'){ const d=D.dirs[hh.di]; if(!d) return; inlDrag = { h:hh, d, j:hh.j, sy:e.clientY, sx:e.clientX, k:pt.k, p0: d.pos[hh.j]==null?50:d.pos[hh.j], moved:false }; try{ host.setPointerCapture(e.pointerId); }catch(err){} e.preventDefault(); }
+    });
+    host.addEventListener('pointermove', e=>{
+      if(!inlDrag) return; const dy = (e.clientY - inlDrag.sy)*inlDrag.k;
+      if(!inlDrag.moved && Math.abs(e.clientY-inlDrag.sy) + Math.abs(e.clientX-inlDrag.sx) < 6) return;
+      inlDrag.moved = true; const d=inlDrag.d, j=inlDrag.j;
+      d.pos[j] = Math.max(0, Math.min(100, Math.round(inlDrag.p0 - dy / inlDrag.h.h * 100)));
+      if(d.fit[j]) d.fit[j]=false;
+      scheduleDraw();
+    });
+    const end = e=>{
+      if(inlDrag){ const g=inlDrag; inlDrag=null; try{ host.releasePointerCapture(e.pointerId); }catch(err){}
+        if(g.moved){ inlAfterPhotoEdit(g.d, g.j); save(); rerenderForm(); scheduleDraw(); }
+        else inlOpenPhoto(g.h, e.clientX, e.clientY);
+        return; }
+    };
+    host.addEventListener('pointerup', end);
+    host.addEventListener('pointercancel', ()=>{ inlDrag=null; });
+    host.addEventListener('pointerleave', e=>{ if(e.pointerType !== 'touch') hideCardBar(300); });
+    host.addEventListener('click', e=>{
+      const cv = e.target.closest && e.target.closest('canvas'); if(!cv) return;
+      const hh = inlFind(inlCanvasPoint(cv, e.clientX, e.clientY), 'text'); if(!hh) return;
+      inlOpenText(hh, e.clientX, e.clientY);
+    });
+  }
+  // ===================== ↶ отмена / ↷ возврат правок =====================
+  let hist = [], hi = -1, histOwner = null, histLast = 0, histRestoring = false;
+  function histSnap(){ return { j: JSON.stringify(D, (k,v)=> (k==='photos'||k==='faces'||k==='updatedAt') ? undefined : v), ph: D.dirs.map(d=>({ p:(d.photos||[]).slice(), f:(d.faces||[]).slice() })) }; }
+  function histSame(a,b){ return !!(a && b && a.j===b.j && a.ph.length===b.ph.length && a.ph.every((x,i)=> x.p[0]===b.ph[i].p[0] && x.p[1]===b.ph[i].p[1])); }
+  function histReset(){ hist = [histSnap()]; hi = 0; histOwner = D; histLast = 0; histBtns(); }
+  function histPush(){
+    if(histRestoring) return;
+    if(D !== histOwner){ histReset(); return; }
+    const s = histSnap(); if(histSame(s, hist[hi])) return;
+    hist = hist.slice(0, hi+1);
+    const now = Date.now();
+    if(now - histLast < 900 && hi > 0) hist[hi] = s; // быстрый набор текста — одна правка
+    else { hist.push(s); if(hist.length > 80) hist.shift(); }
+    hi = hist.length - 1; histLast = now; histBtns();
+  }
+  function histRestore(s){
+    histRestoring = true;
+    try{
+      const d = normalize(JSON.parse(s.j));
+      d.dirs.forEach((x,i)=>{ const p = s.ph[i]; x.photos = p ? p.p.slice() : [null,null]; x.faces = p ? p.f.slice() : [null,null];
+        ['zoom','posX'].forEach(k=>{ if(!Array.isArray(x[k])) x[k]=[null,null]; }); });
+      D = d; histOwner = D; histLast = 0;
+      save();
+    } finally { histRestoring = false; }
+    if(inlPop){ const p = inlPop; inlPop = null; p.el.remove(); document.removeEventListener('keydown', p.onKey, true); document.removeEventListener('pointerdown', p.onOut, true); }
+    rerenderForm(); scheduleDraw(); histBtns();
+  }
+  function kpUndo(){ if(hi > 0){ hi--; histRestore(hist[hi]); } }
+  function kpRedo(){ if(hi < hist.length-1){ hi++; histRestore(hist[hi]); } }
+  function histBtns(){
+    const u = document.querySelector('#kpgen-prev [data-kpundo]'), r = document.querySelector('#kpgen-prev [data-kpredo]');
+    if(u) u.disabled = !(hi > 0); if(r) r.disabled = !(hi < hist.length-1);
+  }
+  if(!window.__kpgUndoKeys){ window.__kpgUndoKeys = true;
+    document.addEventListener('keydown', e=>{
+      if(!document.getElementById('kpgen-prev') || mode !== 'img') return;
+      if(!(e.ctrlKey || e.metaKey)) return;
+      const t = e.target; if(t && (t.tagName==='INPUT' || t.tagName==='TEXTAREA' || t.tagName==='SELECT' || t.isContentEditable)) return;
+      const k = String(e.key||'').toLowerCase();
+      if((k==='z' || k==='я') && !e.shiftKey){ e.preventDefault(); kpUndo(); }
+      else if(((k==='z' || k==='я') && e.shiftKey) || k==='y' || k==='н'){ e.preventDefault(); kpRedo(); }
+    });
+  }
+
+  // ===================== действия с карточкой направления прямо на картинке =====================
+  function cardActionsHtml(di){
+    const n = D.dirs.length;
+    return `<div class="kpg-inl-card"><span class="kpg-hint">Карточка:</span>
+      <button type="button" class="kpg-btn kpg-sm" data-ca="up" ${di<=0?'disabled':''} title="Выше">↑</button>
+      <button type="button" class="kpg-btn kpg-sm" data-ca="down" ${di>=n-1?'disabled':''} title="Ниже">↓</button>
+      <button type="button" class="kpg-btn kpg-sm" data-ca="swap" title="Заменить направление">⇄ заменить</button>
+      <button type="button" class="kpg-btn kpg-sm" data-ca="del" title="Убрать с картинки">✕ убрать</button></div>`;
+  }
+  function cardAction(act, di, clientX, clientY){
+    const d = D.dirs[di]; if(!d) return;
+    if(act === 'up' && di > 0){ [D.dirs[di-1], D.dirs[di]] = [D.dirs[di], D.dirs[di-1]]; }
+    else if(act === 'down' && di < D.dirs.length-1){ [D.dirs[di+1], D.dirs[di]] = [D.dirs[di], D.dirs[di+1]]; }
+    else if(act === 'del'){ D.dirs.splice(di,1); if(!D.dirs.length) D.dirs.push(blankDir()); flash = 'Направление «'+(d.name||'без названия')+'» убрано. Вернуть — кнопка «↶ Отменить» над картинкой или Ctrl+Z.'; }
+    else if(act === 'swap'){ cardSwapPop(di, clientX, clientY); return; }
+    else return;
+    save(); rerenderForm(); scheduleDraw();
+  }
+  function bindCardActions(el, di, after){
+    el.querySelectorAll('[data-ca]').forEach(b=> b.onclick = e=>{ const r = b.getBoundingClientRect(); if(after) after(); cardAction(b.dataset.ca, di, r.left + r.width/2, r.bottom); });
+  }
+  function cardSwapPop(di, clientX, clientY){
+    inlClose(true);
+    const d = D.dirs[di]; if(!d) return;
+    const el = document.createElement('div'); el.className = 'kpg-inl-pop';
+    el.innerHTML = `<div class="kpg-inl-h">⇄ Заменить «${esc(d.name||'направление')}»</div>
+      <select class="kpg-in" data-csw>${presetOptions(d)}</select>
+      <div class="kpg-hint">Текст, плашки и фото подставятся из Справочника и фотобанка. Передумали — «↶ Отменить».</div>
+      <div class="kpg-inl-b"><button type="button" class="kpg-btn kpg-sm" data-inlx>Закрыть</button></div>`;
+    inlPlace(el, clientX, clientY);
+    const sel = el.querySelector('[data-csw]');
+    sel.onchange = ()=>{ const v = sel.value; if(!v) return; inlClose(true);
+      setTimeout(()=>{ const f = document.querySelector(`#kpgen-host [data-preset="${di}"]`); if(f){ f.value = v; f.dispatchEvent(new Event('change')); } }, 30); };
+    el.querySelector('[data-inlx]').onclick = ()=> inlClose(true);
+    const onKey = e=>{ if(e.key==='Escape'){ e.preventDefault(); inlClose(true); } };
+    const onOut = e=>{ if(!el.contains(e.target)) inlClose(true); };
+    document.addEventListener('keydown', onKey, true); document.addEventListener('pointerdown', onOut, true);
+    inlPop = { el, onKey, onOut };
+    setTimeout(()=> sel.focus(), 20);
+  }
+  let cardBar = null, cardBarFor = -1, cardBarHide = null;
+  function inlToClient(cv, x, y){
+    const r = cv.getBoundingClientRect(); const k = r.width / W;
+    const pageEl = cv.closest('.kpg-page');
+    if(pageEl){ const all=[...document.querySelectorAll('#kpgen-prev .kpg-page')]; const pg = lastPages && lastPages[all.indexOf(pageEl)]; if(!pg) return null;
+      const TOP = pg[2] ? 0 : 44; if(y < pg[0] || y > pg[1]) return null; return { x: r.left + x*k, y: r.top + (y - pg[0] + TOP)*k }; }
+    return { x: r.left + x*k, y: r.top + y*k };
+  }
+  function showCardBar(cv, h){
+    if(!cardBar){ cardBar = document.createElement('div'); cardBar.className = 'kpg-cardbar'; document.body.appendChild(cardBar);
+      cardBar.addEventListener('pointerenter', ()=> clearTimeout(cardBarHide)); cardBar.addEventListener('pointerleave', ()=> hideCardBar(250));
+      window.addEventListener('scroll', ()=> hideCardBar(0), true); }
+    clearTimeout(cardBarHide);
+    const p = inlToClient(cv, h.x + h.w, h.y); if(!p){ hideCardBar(0); return; }
+    if(cardBarFor !== h.di || cardBar.style.display === 'none'){
+      cardBarFor = h.di;
+      cardBar.innerHTML = cardActionsHtml(h.di);
+      bindCardActions(cardBar, h.di, ()=> hideCardBar(0));
+    }
+    cardBar.style.display = 'block';
+    const bw = cardBar.offsetWidth || 260;
+    cardBar.style.left = Math.max(4, p.x - bw - 8) + 'px'; cardBar.style.top = Math.max(4, p.y + 8) + 'px';
+  }
+  function hideCardBar(ms){ clearTimeout(cardBarHide); cardBarHide = setTimeout(()=>{ if(cardBar){ cardBar.style.display = 'none'; cardBarFor = -1; } }, ms||0); }
+
+  // ===================== ⚡ подборки направлений =====================
+  const SETS_KEY = 'kp-sets';
+  let kpSets = null;
+  function autoSets(){
+    const L = refList(); const pop = bridge('popular') || {};
+    const tx = it=> ' '+normName(it.title+' '+(it.desc||'')+' '+(it.tags||'')+' '+(it.group||''))+' ';
+    const uniq = arr=>{ const s = new Set(); return arr.filter(it=>{ const k = normName(it.title); if(s.has(k)) return false; s.add(k); return true; }); };
+    const adult = it=> it.cat!=='kids' && it.cat!=='teen';
+    const hits = uniq(L.filter(it=> pop[it.ref] && adult(it)).sort((a,b)=> (pop[b.ref]||0)-(pop[a.ref]||0))).slice(0,4);
+    const ny = uniq(L.filter(it=> adult(it) && /новогод| елоч| ёлоч|рождеств| венок| венк|снежин|зимн| шар| спил|мандарин|шишк|дед мороз/.test(tx(it)))).slice(0,4);
+    const girls = uniq(L.filter(it=> adult(it) && /дух|парфюм|аффирм|дофамин|свеч|смол|украш|серьг/.test(tx(it)))).slice(0,4);
+    const corp = uniq(L.filter(it=> adult(it) && /керам|лепк|дух|свеч|акрил|тафтинг/.test(tx(it)))).slice(0,4);
+    const kids = uniq(L.filter(it=> it.cat==='kids')).slice(0,4);
+    const teen = uniq(L.filter(it=> it.cat==='teen')).slice(0,4);
+    return [['🔥 Хиты продаж',hits],['🎄 Новогодние',ny],['🥂 Девичник',girls],['💼 Корпоратив',corp],['🧒 Детям',kids],['🧑‍🎓 Подросткам',teen]]
+      .filter(x=> x[1].length >= 2).map(([name,items])=>({ id:'auto:'+name, name, auto:true, items }));
+  }
+  function setItems(s){
+    if(s.items) return s.items;
+    const L = refList();
+    return (s.refs||[]).map(r=> L.find(it=> it.ref===r.ref && (it.cat||'')===(r.cat||'')) || L.find(it=> it.ref===r.ref) || L.find(it=> normName(it.title)===normName(r.title))).filter(Boolean);
+  }
+  function allSets(){ const own = Object.values(kpSets||{}).filter(s=> s && s.id).sort((a,b)=> String(a.name).localeCompare(String(b.name),'ru')); return own.concat(autoSets()); }
+  function setsHtml(){
+    if(!refList().length) return '';
+    const list = allSets();
+    return `<div class="kpg-sets"><span class="kpg-hint">⚡ Подборки:</span>${list.map(s=>`<span class="kpg-set"><button type="button" class="kpg-btn kpg-sm" data-set="${esc(s.id)}" title="${esc(setItems(s).map(it=>it.title).join(', '))}">${esc(s.name)}</button>${s.auto?'':`<button type="button" class="kpg-set-x" data-setdel="${esc(s.id)}" title="Удалить подборку">✕</button>`}</span>`).join('')}
+      <button type="button" class="kpg-btn kpg-sm" data-setsave="1" title="Сохранить текущие направления как подборку — увидят все менеджеры">★ Сохранить текущие</button></div>
+      <div class="kpg-hint">Подборка заменяет направления целиком (с фото из фотобанка). Вернуть как было — «↶ Отменить».</div>`;
+  }
+  async function applySet(id){
+    const s = allSets().find(x=> x.id === id); if(!s) return;
+    const items = setItems(s); if(!items.length){ flash = 'В Справочнике не нашлось направлений этой подборки.'; showIssues(); return; }
+    const nd = addRefItems(items, true);
+    if(D.dirs.length > 1) D.dirLabel = D.dirLabel || 'Выберите мастер-класс';
+    if(s.occasion && !String(D.occasion||'').trim()) D.occasion = s.occasion;
+    recalcAll(); save(); flash = 'Подборка «'+s.name+'»: '+nd.length+' направл. Подставляю фото…'; rerenderForm(); fillAll(nd);
+  }
+  async function saveCurrentSet(){
+    const dirs = D.dirs.filter(d=> d.ref || d.name); if(dirs.length < 2){ flash = 'Для подборки нужно хотя бы 2 направления из Справочника.'; showIssues(); return; }
+    const name = (prompt('Название подборки (её увидят все менеджеры):', [D.occasion && D.occasion.toLowerCase(), D.aud].filter(Boolean).join(' · ') || 'Моя подборка')||'').trim(); if(!name) return;
+    const id = newId(); const rec = { id, name, by: bridge('me')||'', at: new Date().toISOString(), refs: dirs.map(d=>({ ref:d.ref, cat:d.cat||'', title:d.name })) };
+    try{ kpSets = await putOne(SETS_KEY, id, rec); flash = '★ Подборка «'+name+'» сохранена.'; }catch(e){ flash = '⚠ Не удалось сохранить подборку: сервер недоступен.'; }
+    rerenderForm();
+  }
+  async function deleteSet(id){
+    const s = (kpSets||{})[id]; if(!s || !confirm('Удалить подборку «'+s.name+'»?')) return;
+    try{ kpSets = await putOne(SETS_KEY, id, null); }catch(e){ flash = '⚠ Сервер недоступен.'; }
+    rerenderForm();
+  }
+
+  // ===================== 🎚 три варианта цены =====================
+  function makeTiers(){
+    const src = D.dirs.find(d=>{ const it = refItem(d); return it && it.vars && it.vars.length >= 2; });
+    let rows;
+    if(src){
+      const it = refItem(src), n = it.vars.length, idx = n === 2 ? [0,1] : [0, Math.floor((n-1)/2), n-1];
+      const names = idx.length === 2 ? ['Базовый','Максимум'] : ['Базовый','Оптимальный','Максимум'];
+      rows = idx.map((vi,k)=>{ const v = it.vars[vi]; const lab = [v.label && v.label!=='—' ? v.label : '', v.dur].filter(Boolean).join(' · ');
+        return Object.assign(blankPrice(idx.length===3 ? k===1 : k===1), { label: names[k] + (lab ? ' — '+lab : ''), src:{ ref:src.ref, cat:src.cat, vi } }); });
+      flash = '🎚 Три варианта цены по «'+(src.name||'направлению')+'» из Справочника. Подписи и цены можно поправить прямо на картинке.';
+    } else {
+      rows = ['Базовый','Оптимальный','Максимум'].map((nm,k)=> Object.assign(blankPrice(k===1), { label: nm+' — ' }));
+      flash = '🎚 Добавлены три варианта — впишите, что входит, и цены (в форме или нажав на строку на картинке).';
+    }
+    D.prices = rows; recalcAll(); save(); rerenderForm();
+  }
+
+  // ===================== 🧹 проверка текста =====================
+  const LAT2CYR = { a:'а', e:'е', o:'о', p:'р', c:'с', x:'х', y:'у', k:'к', m:'м', t:'т', h:'н', b:'в', A:'А', E:'Е', O:'О', P:'Р', C:'С', X:'Х', Y:'У', K:'К', M:'М', T:'Т', H:'Н', B:'В' };
+  function textsForCheck(){
+    const out = []; const add = (path, label, v)=>{ if(String(v||'').trim()) out.push({ path, label, v: String(v) }); };
+    add('title1','Заголовок',D.title1); add('title2','Заголовок',D.title2); add('lead','Подзаголовок',D.lead); add('chipExtra','Плашка',D.chipExtra); add('duration','Длительность',D.duration); add('date','Дата',D.date); add('dirLabel','Подпись над карточками',D.dirLabel);
+    D.dirs.forEach((d,i)=>{ const n = d.name ? '«'+d.name+'»' : 'Направление '+(i+1); add('dirs.'+i+'.name', n+': название', d.name); add('dirs.'+i+'.desc', n+': описание', d.desc); add('dirs.'+i+'.tags', n+': плашки', d.tags); add('dirs.'+i+'.price', n+': цена', d.price); });
+    D.prices.forEach((p,i)=> add('prices.'+i+'.label','Строка цены «'+(p.label||'')+'»', p.label));
+    if(D.grid && D.grid.show){ add('grid.title','Сетка цен',D.grid.title); add('grid.note','Сетка цен',D.grid.note); (D.grid.cols||[]).forEach((c,i)=> add('grid.cols.'+i+'.label','Сетка цен',c.label)); }
+    add('noteCustom','Своё примечание',D.noteCustom); Object.keys(D.noteTx||{}).forEach(k=>{ if(D.notes[k]) add('noteTx.'+k,'Примечание',D.noteTx[k]); });
+    const F = D.footer||{}; if(F.show){ add('footer.cta','Призыв внизу',F.cta); add('footer.manager','Менеджер',F.manager); }
+    if(D.slots && D.slots.show) add('slots.text','Свободное время',D.slots.text);
+    return out;
+  }
+  function normPriceText(s){
+    let t = String(s||'');
+    t = t.replace(/(\d)[.  ](?=\d{3}(?!\d))/g, '$1');
+    t = t.replace(/(\d+)\s*(?:руб(?:лей|ля|ль)?\.?|р\.)(?![а-яё])/gi, (m,n)=> fmt(+n)+' ₽');
+    t = t.replace(/(\d{4,})\s*₽/g, (m,n)=> fmt(+n)+' ₽');
+    t = t.replace(/₽\s*\/\s*(?=\d)/g, '₽ / ');
+    return t;
+  }
+  function fixText(path, v){
+    let t = String(v);
+    t = t.replace(/[  ]{2,}/g, ' ').replace(/[  ]+([,.!?;:])/g, '$1').replace(/([,;])(?=[А-ЯЁа-яёA-Za-z])/g, '$1 ');
+    t = t.replace(/[А-ЯЁа-яёA-Za-z]+/g, w=> (/[А-ЯЁа-яё]/.test(w) && /[A-Za-z]/.test(w) && (w.match(/[А-ЯЁа-яё]/g)||[]).length >= (w.match(/[A-Za-z]/g)||[]).length) ? w.replace(/[A-Za-z]/g, c=> LAT2CYR[c] || c) : w);
+    t = t.replace(/(^|[\s(«"])([А-ЯЁа-яёA-Za-z]{2,})\s+\2(?=[\s.,!?»")]|$)/gi, '$1$2');
+    if(/(^|\.)price$/.test(path) || /^dirs\.\d+\.price$/.test(path)) t = normPriceText(t);
+    return t.trim() === String(v).trim() ? String(v) : t.replace(/^\s+|\s+$/g, '');
+  }
+  function textIssues(){
+    const out = []; const groups = {}; const g = (k, label)=>{ (groups[k] = groups[k] || []).push(label); };
+    textsForCheck().forEach(x=>{
+      const v = x.v;
+      if(/[  ]{2,}/.test(v)) g('Двойные пробелы', x.label);
+      if(/[  ]+[,.!?;:]/.test(v)) g('Пробел перед знаком препинания', x.label);
+      if(/[,;](?=[А-ЯЁа-яёA-Za-z])/.test(v)) g('Нет пробела после запятой', x.label);
+      if((v.match(/[А-ЯЁа-яёA-Za-z]+/g)||[]).some(w=> /[А-ЯЁа-яё]/.test(w) && /[A-Za-z]/.test(w))) g('Латинская буква внутри русского слова (опечатка раскладки)', x.label);
+      if(/(^|[\s(«"])([А-ЯЁа-яёA-Za-z]{2,})\s+\2(?=[\s.,!?»")]|$)/i.test(v)) g('Слово повторяется два раза подряд', x.label);
+      if(/\.desc$/.test(x.path) && v.length > 210) out.push({ level:'warn', text: x.label+': описание длинное ('+v.length+' знаков) — карточка вытянется, лучше до 200' });
+      if(/\.name$/.test(x.path) && v.length > 40) out.push({ level:'warn', text: x.label+' — слишком длинное, в карточке займёт 3 строки' });
+    });
+    Object.keys(groups).forEach(k=> out.push({ level:'warn', fix:true, text: k+': '+[...new Set(groups[k])].slice(0,4).join(', ')+(new Set(groups[k]).size>4?' и др.':'') }));
+    const cardPrices = D.dirs.filter(d=> String(d.price||'').trim()).map(d=> String(d.price));
+    const usesRub = cardPrices.some(p=> /руб|р\./i.test(p)), usesSign = cardPrices.some(p=> /₽/.test(p)) || D.prices.some(p=> priceValue(p)!=null) || (D.grid && D.grid.show);
+    if(usesRub && usesSign) out.push({ level:'warn', fix:true, text:'Цены записаны по-разному: где-то «руб.», где-то «₽» — лучше везде «₽»' });
+    else if(usesRub) out.push({ level:'warn', fix:true, text:'В цене карточки «руб.» — в остальных КП пишем «₽»' });
+    if(cardPrices.some(p=> /\d\.\d{3}(?!\d)/.test(p))) out.push({ level:'warn', fix:true, text:'Цена с точкой между тысячами (5.500) — правильно «5 500 ₽»' });
+    return out;
+  }
+  function fixAllTexts(){
+    let n = 0;
+    textsForCheck().forEach(x=>{ const t = fixText(x.path, x.v); if(t !== x.v){ setPathSafe(x.path, t); n++; } });
+    flash = n ? '🧹 Исправлено полей: '+n+'. Если что-то не так — «↶ Отменить».' : 'Исправлять автоматически нечего — остальное поправьте вручную.';
+    save(); rerenderForm(); scheduleDraw();
+  }
+  if(!window.__kpgFixDeleg){ window.__kpgFixDeleg = true;
+    document.addEventListener('click', e=>{ const b = e.target.closest && e.target.closest('[data-kpfixall]'); if(b && document.getElementById('kpgen-host')) fixAllTexts(); });
+  }
+
+  // ===================== 🔤 орфография (Яндекс Спеллер) =====================
+  // Тексты КП отправляются в speller.yandex.net; результат кэшируется по самому тексту.
+  // Свои слова (названия МК, термины) — общий словарь 'kp-spell-dict'; названия и плашки из Справочника пропускаются сами.
+  const SPELL_URL = 'https://speller.yandex.net/services/spellservice.json/checkTexts';
+  const SPELL_DICT_KEY = 'kp-spell-dict';
+  const spellCache = {}; let spellDict = null, spellStatus = '', spellTimer = null, spellBusy = false, spellIgnoreSession = new Set();
+  const lowerW = w=> String(w||'').toLowerCase().replace(/ё/g,'е');
+  function spellKnown(){
+    const set = new Set((spellDict||[]).map(lowerW));
+    try{ refList().forEach(it=> String((it.title||'')+' '+(it.tags||'')+' '+(it.group||'')).split(/[^А-Яа-яЁёA-Za-z-]+/).forEach(w=>{ if(w.length>2) set.add(lowerW(w)); w.split('-').forEach(p=>{ if(p.length>2) set.add(lowerW(p)); }); })); }catch(e){}
+    ['омск','омске','пушкина','мк','др','арт','ланч','лофт','тафтинг','аффирмация','аффирмации','дофаминовая','дофаминовый','флюид','флюид-арт','эпоксидная','эпоксидной','спил','спилы','спилах','холст','холсте','холсты'].forEach(w=> set.add(w));
+    return set;
+  }
+  function spellTexts(){
+    const L = textsForCheck().filter(x=> !/\.price$/.test(x.path) && x.path!=='date');
+    if(D.msgManual && String(D.msg||'').trim()) L.push({ path:'msg', label:'Текст сообщения клиенту', v:String(D.msg) });
+    return L;
+  }
+  function spellJsonp(texts){
+    return new Promise((res, rej)=>{
+      const cb = '__kpSpell' + Date.now().toString(36) + Math.random().toString(36).slice(2,6);
+      const sc = document.createElement('script'); let done = false;
+      const fin = (ok, v)=>{ if(done) return; done = true; try{ delete window[cb]; }catch(e){ window[cb] = undefined; } sc.remove(); clearTimeout(t); ok ? res(v) : rej(v); };
+      window[cb] = v=> fin(true, v);
+      const t = setTimeout(()=> fin(false, new Error('timeout')), 9000);
+      sc.onerror = ()=> fin(false, new Error('jsonp'));
+      sc.src = SPELL_URL + '?lang=ru,en&options=518&' + texts.map(x=> 'text='+encodeURIComponent(x)).join('&') + '&callback=' + cb;
+      document.head.appendChild(sc);
+    });
+  }
+  async function spellRequest(texts){
+    try{
+      const body = new URLSearchParams(); texts.forEach(x=> body.append('text', x)); body.append('lang','ru,en'); body.append('options','518');
+      const ctl = typeof AbortController!=='undefined' ? new AbortController() : null; const tm = ctl ? setTimeout(()=> ctl.abort(), 9000) : null;
+      const r = await fetch(SPELL_URL, { method:'POST', body, signal: ctl ? ctl.signal : undefined }); if(tm) clearTimeout(tm);
+      if(!r.ok) throw new Error('http '+r.status);
+      const j = await r.json(); if(Array.isArray(j) && j.length === texts.length) return j;
+      throw new Error('bad');
+    }catch(e){
+      // запасной путь (JSONP) — частями, чтобы не упереться в длину адреса
+      const out = []; let chunk = [], size = 0;
+      const flush = async ()=>{ if(!chunk.length) return; const j = await spellJsonp(chunk); if(!Array.isArray(j) || j.length !== chunk.length) throw new Error('bad'); out.push(...j); chunk = []; size = 0; };
+      for(const t of texts){ const s = encodeURIComponent(t).length; if(size + s > 6500) await flush(); chunk.push(t.length > 2000 ? t.slice(0,2000) : t); size += s; }
+      await flush();
+      return out;
+    }
+  }
+  function spellSchedule(){ clearTimeout(spellTimer); spellTimer = setTimeout(spellRun, 1200); }
+  async function spellRun(){
+    if(spellBusy){ spellSchedule(); return; }
+    if(spellDict == null){ try{ const r = await window.storage.get(SPELL_DICT_KEY, true); spellDict = r ? (JSON.parse(r.value)||[]) : []; }catch(e){ spellDict = spellDict || []; } }
+    const need = [...new Set(spellTexts().map(x=> x.v))].filter(t=> !(t in spellCache));
+    if(need.length){
+      spellBusy = true;
+      try{ const res = await spellRequest(need); need.forEach((t,i)=> spellCache[t] = (res[i]||[]).map(e=>({ word:e.word, pos:e.pos, len:e.len, s:(e.s||[]).slice(0,3), code:e.code }))); spellStatus = 'ok'; }
+      catch(e){ spellStatus = 'fail'; }
+      spellBusy = false;
+    }
+    refreshSpellIssues();
+  }
+  let lastSpell = [];
+  function spellIssuesNow(){
+    const known = spellKnown(); const out = [];
+    spellTexts().forEach(x=>{ (spellCache[x.v]||[]).forEach(e=>{
+      const w = e.word; if(!w || w.length < 3 || /\d/.test(w)) return;
+      const lw = lowerW(w); if(known.has(lowerW(w)) || spellIgnoreSession.has(lw)) return;
+      if(e.code === 2) return; // повтор слова ловим своей проверкой
+      out.push({ path:x.path, label:x.label, word:w, pos:e.pos, len:e.len, s:e.s });
+    }); });
+    return out;
+  }
+  function refreshSpellIssues(){
+    lastSpell = spellIssuesNow();
+    const items = lastSpell.slice(0, 10).map((e,i)=>({ level:'warn', spell:true, si:i, text:`Орфография: «${e.word}»${e.s.length ? ' → '+e.s.join(' / ') : ' — нет в словаре'} (${e.label})` }));
+    if(lastSpell.length > 10) items.push({ level:'warn', spell:true, si:-1, text:`…и ещё опечаток: ${lastSpell.length-10}` });
+    lastIssues = lastIssues.filter(x=> !x.spell).concat(items);
+    showIssues();
+  }
+  function spellApply(e, repl){
+    const cur = String(getPathV(e.path)||'');
+    let t;
+    if(cur.substr(e.pos, e.len) === e.word) t = cur.slice(0, e.pos) + repl + cur.slice(e.pos + e.len);
+    else { const k = cur.indexOf(e.word); if(k < 0) return false; t = cur.slice(0, k) + repl + cur.slice(k + e.word.length); }
+    setPathSafe(e.path, t); return true;
+  }
+  function spellFix(i){ const e = lastSpell[i]; if(!e || !e.s.length) return; if(spellApply(e, e.s[0])){ if(e.path==='msg') D.msgManual = true; save(); rerenderForm(); scheduleDraw(); } }
+  function spellFixAll(){
+    // с конца текста к началу, чтобы позиции не съезжали
+    const list = lastSpell.filter(e=> e.s.length).sort((a,b)=> a.path<b.path ? -1 : (a.path>b.path ? 1 : b.pos-a.pos)); let n = 0;
+    list.forEach(e=>{ if(spellApply(e, e.s[0])) n++; });
+    flash = n ? '🔤 Исправлено опечаток: '+n+'. Если Спеллер ошибся — «↶ Отменить».' : 'Нечего исправлять автоматически.';
+    save(); rerenderForm(); scheduleDraw();
+  }
+  async function spellAddWord(i){
+    const e = lastSpell[i]; if(!e) return; const w = lowerW(e.word);
+    spellIgnoreSession.add(w); refreshSpellIssues();
+    try{ const r = await window.storage.get(SPELL_DICT_KEY, true); const arr = r ? (JSON.parse(r.value)||[]) : []; if(!arr.includes(w)) arr.push(w); spellDict = arr; await window.storage.set(SPELL_DICT_KEY, JSON.stringify(arr), true); flash = '📖 Слово «'+e.word+'» добавлено в общий словарь — больше не будет считаться ошибкой.'; }
+    catch(err){ flash = '⚠ Слово пропущено сейчас, но в словарь не сохранилось (сервер недоступен).'; }
+    showIssues();
+  }
+  if(!window.__kpgSpellDeleg){ window.__kpgSpellDeleg = true;
+    document.addEventListener('click', e=>{
+      if(!document.getElementById('kpgen-host')) return;
+      const t = e.target.closest && e.target.closest('[data-spfix],[data-spadd],[data-spskip],[data-spfixall]'); if(!t) return;
+      if(t.dataset.spfixall) spellFixAll();
+      else if(t.dataset.spfix != null) spellFix(+t.dataset.spfix);
+      else if(t.dataset.spadd != null) spellAddWord(+t.dataset.spadd);
+      else if(t.dataset.spskip != null){ const x = lastSpell[+t.dataset.spskip]; if(x){ spellIgnoreSession.add(lowerW(x.word)); refreshSpellIssues(); } }
+    });
+  }
+  // ===================== 📄 PDF для юрлиц =====================
+  const REQ_KEY = 'kp-requisites';
+  let kpReq = null;
+  function reqText(){ if(kpReq != null) return kpReq; try{ return localStorage.getItem('kpgen_req') || ''; }catch(e){ return ''; } }
+  async function saveReq(v){ kpReq = v; try{ localStorage.setItem('kpgen_req', v); }catch(e){} try{ await window.storage.set(REQ_KEY, JSON.stringify(v), true); }catch(e){} }
+  function reqPage(){
+    const c = document.createElement('canvas'); c.width = W*SCALE; c.height = PAGE_H*SCALE;
+    const x = c.getContext('2d'); x.setTransform(SCALE,0,0,SCALE,0,0);
+    x.fillStyle = C.bg; x.fillRect(0,0,W,PAGE_H); x.fillStyle = C.green; x.fillRect(0,0,W,170);
+    if(logoImg) x.drawImage(logoImg, PAD, 40, 126, 90);
+    x.fillStyle = '#fff'; x.font = `800 34px ${F_HEAD}`; x.textBaseline = 'top'; x.fillText('КОММЕРЧЕСКОЕ', PAD+160, 48); x.fillText('ПРЕДЛОЖЕНИЕ', PAD+160, 90);
+    let y = 220; const F = D.footer||{};
+    const row = (k, v)=>{ if(!String(v||'').trim()) return; x.font = `600 17px ${F_BODY}`; x.fillStyle = C.muted; x.fillText(k, PAD, y); const h = textBlock(x, String(v), PAD+240, y-2, CW-240, `600 20px ${F_BODY}`, 28, C.ink, true); y += Math.max(30, h) + 12; };
+    row('Заказчик', D.company || D.client);
+    row('Дата КП', new Date().toLocaleDateString('ru-RU'));
+    row('Мероприятие', [[D.title1, D.title2].filter(Boolean).join(' ').trim(), D.date, guestsChip(), D.duration].filter(x=> String(x||'').trim()).join(' · '));
+    const dirs = D.dirs.filter(d=> d.name).map(d=> d.name); row('Направления', dirs.join(', '));
+    const prices = D.prices.filter(p=> priceValue(p)!=null);
+    if(prices.length){ row('Стоимость', prices.map(p=> (p.label ? p.label+': ' : '')+fmt(priceValue(p))+' ₽ '+(p.kind==='sum'?'':(p.unit||''))+(totalText(p) ? ' ('+totalText(p)+')' : '')).join('\n')); }
+    if(F.validUntil) row('Действует до', fmtDateRu(F.validUntil)+' '+String(F.validUntil).slice(0,4));
+    row('Менеджер', [F.manager, F.phone].filter(Boolean).join(', '));
+    y += 14; x.fillStyle = C.soft; rr(x, PAD, y, CW, 2, 1); x.fill(); y += 30;
+    x.font = `800 24px ${F_HEAD}`; x.fillStyle = C.ink; x.fillText('Исполнитель', PAD, y); y += 46;
+    const rq = reqText().trim() || 'Реквизиты студии не заполнены — впишите их в блоке «Контакты и срок» → «Реквизиты для PDF».';
+    textBlock(x, rq, PAD, y, CW, `500 19px ${F_BODY}`, 29, rq.startsWith('Реквизиты студии не') ? C.danger : C.text, true);
+    x.font = `500 15px ${F_BODY}`; x.fillStyle = C.muted; x.textAlign = 'right'; x.fillText('«Свободное Пространство» · творческая студия', W-PAD, PAGE_H-40); x.textAlign = 'left';
+    return c;
+  }
+  async function downloadLegalPdf(btn){
+    const old = btn.textContent; btn.disabled = true; btn.textContent = 'Готовлю PDF…';
+    try{
+      await preloadAll();
+      const cv = document.createElement('canvas'); const r = await renderLong(cv, false);
+      const pg = paginate(r.H, r.breaks); const pages = pg.map((p,i)=> pageCanvas(cv, p[0], p[1], p[2], i, pg.length));
+      pages.push(reqPage());
+      saveBlob(await makePdf(pages, { auto:true }), fileBase()+'.pdf');
+      afterExport(pages.length, 'pdf');
+    }catch(e){ console.warn(e); flash = '⚠ Не получилось собрать PDF: '+(e.message||e); showIssues(); }
+    btn.disabled = false; btn.textContent = old;
+  }
+
+  // ===================== 🗂 история отправленных КП =====================
+  const SENT_KEY = 'kp-sent';
+  let kpSent = null, sentQ = '', sentOpen = false, sentImg = {};
+  function sentClientKey(){ return normName(D.client || D.clientName || D.company || ''); }
+  function sentMatches(rec, q){ const t = normName([rec.client, rec.company, rec.title, rec.by, rec.date, (rec.dirs||[]).join(' ')].join(' ')); return normName(q).split(' ').filter(Boolean).every(w=> t.includes(w)); }
+  function sentList(){ return Object.values(kpSent||{}).filter(x=> x && x.id).sort((a,b)=> String(b.at).localeCompare(String(a.at))); }
+  function sentForClient(){ const k = sentClientKey(); if(k.length < 3) return []; const w = k.split(' ').filter(x=> x.length >= 3); return sentList().filter(r=> r.draftId !== D.id && w.length && w.every(x=> normName([r.client, r.company].join(' ')).includes(x))); }
+  async function recordSent(n, kind){
+    try{
+      const cv = document.createElement('canvas'); const r = await renderLong(cv, false);
+      const th = document.createElement('canvas'); const tw = 360, thh = Math.round(Math.min(r.H, PAGE_H) * tw / W);
+      th.width = tw; th.height = thh; th.getContext('2d').drawImage(cv, 0, 0, cv.width, Math.min(r.H, PAGE_H)*SCALE, 0, 0, tw, thh);
+      const img = th.toDataURL('image/jpeg', 0.72);
+      const now = Date.now(); const prev = sentList().find(x=> x.draftId === D.id && now - Date.parse(x.at) < 20*60000);
+      const id = prev ? prev.id : newId();
+      const rec = { id, at: new Date().toISOString(), by: bridge('me') || (D.footer||{}).manager || '', client: D.client || D.clientName || '', company: D.company || '', kpId: D.kpId || '', draftId: D.id,
+        title: [D.title1, D.title2].filter(Boolean).join(' '), date: D.date || '', guests: guestsChip(), dirs: D.dirs.filter(d=> d.name).map(d=> d.name).slice(0,8), price: (()=>{ try{ return priceLine(); }catch(e){ return ''; } })(), pages: n, kind: kind || 'jpg' };
+      await window.storage.set('kp-sent-img:'+id, JSON.stringify({ img, d: stripPhotos(D) }), true);
+      sentImg[id] = img;
+      kpSent = await putOne(SENT_KEY, id, rec, m=>{ const ids = Object.keys(m).sort((a,b)=> String(m[b].at).localeCompare(String(m[a].at))); ids.slice(500).forEach(k=> delete m[k]); });
+      if(document.getElementById('kpgen-host') && sentOpen) rerenderForm();
+    }catch(e){ console.warn('kp-sent', e); }
+  }
+  async function sentLoad(id){
+    if(sentImg[id] && sentImg[id].d) return sentImg[id];
+    try{ const r = await window.storage.get('kp-sent-img:'+id, true); if(r){ const v = JSON.parse(r.value); sentImg[id] = v; return v; } }catch(e){}
+    return null;
+  }
+  function sentRowHtml(r){
+    const when = new Date(r.at); const ws = isNaN(when) ? '' : when.toLocaleDateString('ru-RU',{day:'numeric',month:'short'})+' '+when.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'});
+    return `<div class="kpg-sent-r"><div><b>${esc(r.client || r.company || 'Без клиента')}</b> <span class="kpg-hint">· ${esc(ws)} · ${esc(r.by||'')} · ${r.kind==='pdf'?'PDF':(r.pages>1?r.pages+' карт.':'JPG')}</span></div>
+      <div class="kpg-hint">${esc([r.title, r.date, r.guests].filter(Boolean).join(' · '))}${(r.dirs||[]).length?'<br>'+esc(r.dirs.join(', ')):''}${r.price?'<br>'+esc(r.price):''}</div>
+      <div class="kpg-row" style="margin-top:4px"><button type="button" class="kpg-btn kpg-sm" data-sentimg="${esc(r.id)}">👁 Картинка</button><button type="button" class="kpg-btn kpg-sm" data-sentopen="${esc(r.id)}" title="Новый черновик с теми же текстами, ценами и фото">↺ Открыть копию</button></div>
+      <div data-sentprev="${esc(r.id)}"></div></div>`;
+  }
+  function sentHtml(){
+    const forCl = sentForClient();
+    const banner = forCl.length ? `<div class="kpg-flash" style="margin:0 0 6px">🗂 Этому клиенту уже отправляли КП: ${forCl.length} (последнее — ${esc(new Date(forCl[0].at).toLocaleDateString('ru-RU'))}, ${esc(forCl[0].by||'')}). <button type="button" class="kpg-btn kpg-sm" data-sentshow="1">Показать</button></div>` : '';
+    if(!sentOpen) return banner + `<div class="kpg-row"><button type="button" class="kpg-btn kpg-sm" data-sentshow="1">🗂 Отправленные КП${kpSent?' ('+sentList().length+')':''}</button><span class="kpg-hint">что, кому и когда отправляли — с картинкой</span></div>`;
+    const q = sentQ || '';
+    let list = q.trim() ? sentList().filter(r=> sentMatches(r, q)) : (forCl.length ? forCl : sentList());
+    const more = list.length > 25; list = list.slice(0, 25);
+    return banner + `<div class="kpg-sent"><div class="kpg-row"><input class="kpg-in" data-sentq value="${esc(q)}" placeholder="Поиск: имя, телефон, компания, направление, менеджер"><button type="button" class="kpg-btn kpg-sm" data-sentshow="0">Скрыть</button></div>
+      ${kpSent==null ? '<div class="kpg-hint">Загружаю…</div>' : (list.length ? list.map(sentRowHtml).join('') + (more?'<div class="kpg-hint">Показаны последние 25 — уточните поиск.</div>':'') : '<div class="kpg-hint">Ничего не нашлось. В историю попадают КП, которые скачали, скопировали или сохранили в PDF.</div>')}</div>`;
+  }
+  function attachExtras(host){
+    const $$ = s=> host.querySelectorAll(s);
+    $$('[data-set]').forEach(el=> el.onclick = ()=> applySet(el.dataset.set));
+    $$('[data-setdel]').forEach(el=> el.onclick = ()=> deleteSet(el.dataset.setdel));
+    $$('[data-setsave]').forEach(el=> el.onclick = saveCurrentSet);
+    $$('[data-tiers]').forEach(el=> el.onclick = ()=>{ if(D.prices.some(p=> p.label || p.price) && !confirm('Заменить текущие строки цены на три варианта?')) return; makeTiers(); });
+    $$('[data-legalpdf]').forEach(el=> el.onclick = ()=> downloadLegalPdf(el));
+    $$('[data-req]').forEach(el=> el.onchange = ()=> saveReq(el.value));
+    $$('[data-sentshow]').forEach(el=> el.onclick = async ()=>{ sentOpen = el.dataset.sentshow === '1'; if(sentOpen && !String(sentQ).trim()){ const k = D.client || D.clientName || ''; if(k && sentForClient().length) sentQ = k; } rerenderForm(); if(sentOpen){ try{ kpSent = await getMap(SENT_KEY); }catch(e){ kpSent = kpSent || {}; } rerenderForm(); } });
+    $$('[data-sentq]').forEach(el=> el.oninput = ()=>{ sentQ = el.value; clearTimeout(el._t); el._t = setTimeout(()=>{ rerenderForm(); const n = document.querySelector('#kpgen-host [data-sentq]'); if(n){ n.focus(); n.setSelectionRange(n.value.length, n.value.length); } }, 350); });
+    $$('[data-sentimg]').forEach(el=> el.onclick = async ()=>{ const box = host.querySelector(`[data-sentprev="${el.dataset.sentimg}"]`); if(!box) return; if(box.innerHTML){ box.innerHTML = ''; return; } box.innerHTML = '<div class="kpg-hint">Загружаю…</div>'; const v = await sentLoad(el.dataset.sentimg); box.innerHTML = v && v.img ? `<img src="${v.img}" style="width:100%;max-width:360px;border-radius:8px;margin-top:6px;display:block">` : '<div class="kpg-hint">Картинка не сохранилась.</div>'; });
+    $$('[data-sentopen]').forEach(el=> el.onclick = async ()=>{ const v = await sentLoad(el.dataset.sentopen); if(!v || !v.d){ flash = 'Не удалось открыть: копия не сохранилась.'; showIssues(); return; }
+      await syncDraft(); const d = JSON.parse(JSON.stringify(v.d)); d.id = newId(); d.createdAt = new Date().toISOString(); d.by = bridge('me') || d.by; if(d.footer){ d.footer.validUntil = defaultFooter().validUntil; }
+      switchTo(d); recalcAll(); save(); sentOpen = false; flash = '↺ Открыта копия отправленного КП как новый черновик. Проверьте дату, гостей и срок действия.'; rerenderForm(); });
   }
   function fileBase(){ return ('КП_'+[D.client,D.title1,D.title2,D.date].filter(Boolean).join('_')).replace(/[\\/:*?"<>|\s,.]+/g,'_').slice(0,80); }
   function saveBlob(b, name){ const a=document.createElement('a'); a.href=URL.createObjectURL(b); a.download=name; document.body.appendChild(a); a.click(); setTimeout(()=>{URL.revokeObjectURL(a.href); a.remove();},1500); }
@@ -47544,11 +48567,12 @@
     try{
       const blobP = exportCanvases(idx==null?null:idx).then(list=>{ const c = idx==null ? list[0] : list[idx]; return toBlob(c,'image/png'); });
       await navigator.clipboard.write([new ClipboardItem({'image/png': blobP})]);
-      btn.textContent='✅ Скопировано — вставьте в чат'; afterExport(1);
+      btn.textContent='✅ Скопировано — вставьте в чат'; afterExport(1, 'copy');
     }catch(e){ console.warn(e); btn.textContent='Не удалось — скачайте JPG'; }
     setTimeout(()=>{ if(btn.isConnected) btn.textContent=old; },3000);
   }
-  function afterExport(n){
+  function afterExport(n, kind){
+    recordSent(n, kind);
     if(D.kpId){ bridge('markImage', D.kpId, { v:2, at:new Date().toISOString(), by: bridge('me')||D.footer.manager||'', pages:n, title:[D.title1,D.title2].filter(Boolean).join(' '),
       tpl: D.tplName||'', view, occ: D.occasion||'', aud: D.aud||'', dirs: D.dirs.filter(d=>d.name).map(d=>d.name).slice(0,10), grid: !!(D.grid && D.grid.show && (D.grid.cols||[]).length), slots: !!(D.slots && D.slots.show && String(D.slots.text||'').trim()) }); }
     syncDraft();
@@ -47729,6 +48753,25 @@
       .kpg-prev-wrap{position:sticky;top:10px;background:#e9e8e3;border-radius:6px;padding:12px;max-height:calc(100vh - 40px);overflow:auto;display:flex;flex-direction:column;gap:10px}
       .kpg-prev-wrap canvas{width:100%;height:auto;display:block;box-shadow:0 2px 12px rgba(0,0,0,.12)}
       .kpg-page{display:flex;flex-direction:column;gap:6px}
+      .kpg-inl-hint{font-size:12.5px;color:#4A5040;background:#fff;border-radius:8px;padding:6px 10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:space-between}
+      .kpg-undo{display:flex;gap:4px}.kpg-undo .kpg-btn:disabled{opacity:.4;cursor:default}
+      .kpg-cardbar{position:fixed;z-index:99999;display:none;background:#fff;border:1px solid #cfd3c2;border-radius:10px;box-shadow:0 6px 20px rgba(0,0,0,.18);padding:5px 6px}
+      .kpg-inl-card{display:flex;gap:4px;align-items:center;flex-wrap:wrap;margin-top:8px;padding-top:8px;border-top:1px solid #eee}
+      .kpg-cardbar .kpg-inl-card{margin:0;padding:0;border:0}
+      .kpg-inl-card .kpg-btn:disabled{opacity:.35}
+      .kpg-sets{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:4px}
+      .kpg-set{display:inline-flex;align-items:center}.kpg-set-x{border:0;background:none;color:#999;cursor:pointer;font-size:11px;padding:0 3px}
+      .kpg-sp{display:inline-flex;gap:4px;flex-wrap:wrap;margin-left:4px;vertical-align:middle}.kpg-sp .kpg-btn{padding:1px 7px;font-size:11.5px}
+      .kpg-sent{display:flex;flex-direction:column;gap:6px;margin-top:6px}.kpg-sent-r{background:#fafaf6;border:1px solid #e3e5d8;border-radius:8px;padding:7px 9px;font-size:12.5px}
+      .kpg-req summary{cursor:pointer;font-size:12.5px;margin:4px 0}
+      #kpgen-prev canvas{touch-action:pan-x pan-y}
+      .kpg-inl-pop{position:fixed;z-index:100000;width:min(400px,calc(100vw - 16px));background:#fff;border:1px solid #cfd3c2;border-radius:12px;box-shadow:0 10px 34px rgba(0,0,0,.22);padding:12px;font-size:13px;display:flex;flex-direction:column;gap:5px}
+      .kpg-inl-pop .kpg-in{width:100%;box-sizing:border-box}
+      .kpg-inl-h{font-weight:700;font-size:14px;margin-bottom:2px}
+      .kpg-inl-l{font-size:12px;color:#6E7858;margin-top:4px;display:flex;align-items:center;gap:6px}
+      .kpg-inl-b{display:flex;gap:6px;justify-content:flex-end;margin-top:6px}
+      .kpg-inl-pop .kpg-inl-b .kpg-btn{padding:6px 14px;font-size:13px;min-height:0;height:auto;flex:0 0 auto}
+      .kpg-inl-l .kpg-hint{font-size:11px}
       .kpg-pbar{display:flex;gap:6px;align-items:center;font-size:12px;color:var(--ink-soft,#666)}.kpg-pbar span{flex:1}
       .kpg-hint{font-size:12px;color:var(--ink-soft,#666)}
       .kpg-warn{color:#8A6500}
@@ -47772,6 +48815,7 @@
           <div class="kpg-hint">Черновики, шаблоны и фотобанк видят все менеджеры. Загруженное фото запоминается за направлением и дальше подставляется само.</div>
           ${linkHtml()}
           ${inp('client',D.client,'Клиент (для списка черновиков, на картинку не попадает)')}
+          ${sentHtml()}
         </div>
         <div class="kpg-sec"><h4>Шапка</h4>
           <select class="kpg-in" data-k="occasion">${['',...OCCASIONS].map(o=>`<option value="${esc(o)}" ${D.occasion===o?'selected':''}>${o?esc(o):'— без плашки —'}</option>`).join('')}${D.occasion&&!OCCASIONS.includes(D.occasion)?`<option selected>${esc(D.occasion)}</option>`:''}</select>
@@ -47791,6 +48835,7 @@
           <textarea class="kpg-in" data-k="lead" rows="2" placeholder="Подзаголовок (необязательно)">${esc(D.lead)}</textarea>
         </div>
         <div class="kpg-sec"><h4>Направления</h4>
+          ${setsHtml()}
           ${inp('dirLabel',D.dirLabel,'Подпись над карточками')}
           ${D.dirs.map(dirHtml).join('')}
           <div class="kpg-row" style="flex-wrap:wrap"><button class="kpg-btn" data-adddir="1">+ Добавить направление</button>${refList().length?`<button class="kpg-btn" data-pick="1">${pickOpen?'Скрыть список':'☰ Выбрать несколько'}</button><button class="kpg-btn" data-sgopen="1">💡 Подобрать под запрос</button>`:''}</div>
@@ -47801,7 +48846,7 @@
         </div>
         <div class="kpg-sec"><h4>Стоимость</h4>
           ${D.prices.map(priceRowHtml).join('')}
-          <div class="kpg-row" style="flex-wrap:wrap"><button class="kpg-btn" data-addprice="1">+ Вариант цены</button>${D.dirs.some(d=>d.ref)?'<button class="kpg-btn" data-pricesref="1">↻ Цены из Справочника</button>':''}${D.prices.length>1&&!D.prices.some(p=>p.kind==='sum')?'<button class="kpg-btn" data-addsum="1">+ Строка «Итого»</button>':''}</div>
+          <div class="kpg-row" style="flex-wrap:wrap"><button class="kpg-btn" data-addprice="1">+ Вариант цены</button><button class="kpg-btn" data-tiers="1" title="Базовый / Оптимальный / Максимум — клиенту проще выбрать">🎚 3 варианта</button>${D.dirs.some(d=>d.ref)?'<button class="kpg-btn" data-pricesref="1">↻ Цены из Справочника</button>':''}${D.prices.length>1&&!D.prices.some(p=>p.kind==='sum')?'<button class="kpg-btn" data-addsum="1">+ Строка «Итого»</button>':''}</div>
           <div class="kpg-hint">${g?`Итог «за гостя» считается автоматически на ${guestsChip()}.`:'Укажите число гостей — итог посчитается сам.'} Цены, изменённые вручную, подсвечены жёлтым.</div>
         </div>
         ${gridHtml()}
@@ -47815,11 +48860,14 @@
           ${inp('footer.cta',F.cta,'Призыв: Чтобы забронировать дату — ответьте на это сообщение')}
           <div class="kpg-row">${inp('footer.manager',F.manager,'Имя менеджера','data-me="name"')}${inp('footer.phone',F.phone,'+7 …','data-me="phone"')}</div>
           <div class="kpg-row"><span class="kpg-hint" style="white-space:nowrap">Действует до</span><input class="kpg-in" type="date" data-k="footer.validUntil" value="${esc(F.validUntil)}"></div>
+          ${inp('company',D.company,'Компания клиента — для PDF юрлицу (ООО «Ромашка»)')}
+          <details class="kpg-req"><summary>🏢 Реквизиты студии для PDF${reqText().trim()?'':' <span class="kpg-warn">— не заполнены</span>'}</summary><textarea class="kpg-in" data-req rows="5" placeholder="ИП Кадрян К. …, ИНН …, ОГРНИП …, р/с …, банк …, БИК …, адрес: г. Омск, ул. Пушкина, 6">${esc(reqText())}</textarea><div class="kpg-hint">Одни на всех менеджеров. Попадают на последнюю страницу PDF.</div></details>
           <div class="kpg-hint">Имя и телефон запоминаются на этом устройстве. Срок по умолчанию — ${settings().validDays} ${daysWord(settings().validDays)} (меняется в настройках Справочника).</div>
         </div>
         ${msgHtml()}
         <div id="kpg-issues">${issuesHtml(lastIssues)}</div>
         <div class="kpg-row" style="flex-wrap:wrap"><span class="kpg-hint">Формат:</span><span class="kpg-seg"><button data-view="long" class="${view==='long'?'on':''}">Одна длинная</button><button data-view="pages" class="${view==='pages'?'on':''}">Карточки 4:5 (1080×1350)</button></span></div>
+        <div class="kpg-row"><button class="kpg-btn" data-legalpdf="1" title="Карточки + страница с реквизитами и стоимостью — для юрлиц">📄 PDF для юрлица</button></div>
         <div class="kpg-row"><button class="kpg-btn kpg-main" data-kpdl="1" style="flex:1">${dlLabel()}</button>${view==='long'?'<button class="kpg-btn" data-kpcopy="1" title="Скопировать картинку и вставить прямо в чат">📋 Копировать</button>':''}<button class="kpg-btn" data-kpreset="1">Очистить</button></div>
         ${view==='pages'?'<div class="kpg-hint">Длинную картинку мессенджеры сжимают и обрезают в превью; карточки 4:5 листаются каруселью. Копировать — кнопкой под каждой карточкой.</div>':''}
       </div>
@@ -47871,7 +48919,7 @@
       d.tags=tg.join(', '); D.prices.forEach(p=>{ if(p.src && p.src.ref===d.ref) p.src.vi=vi; }); recalcAll(); save(); rerenderForm(); refillDrive([d]); });
     $$('[data-photo]').forEach(el=>el.onchange=async()=>{ const f=el.files&&el.files[0]; if(!f) return; const [i,j]=el.dataset.photo.split(':').map(Number); const src=await readPhoto(f); const d=D.dirs[i];
       const id='ph'+Date.now().toString(36)+Math.random().toString(36).slice(2,7);
-      d.photos[j]=src; d.pos[j]=null; d.faces[j]=null; d.fit[j]=false; d.bid[j]=bankKeys(d).length?id:null; save(); rerenderForm();
+      d.photos[j]=src; d.pos[j]=null; d.faces[j]=null; d.fit[j]=false; if(d.zoom) d.zoom[j]=null; if(d.posX) d.posX[j]=null; d.bid[j]=bankKeys(d).length?id:null; save(); rerenderForm();
       const fc = await detectFaces(src); if(d.photos[j]===src){ d.faces[j]=fc||false; rerenderForm(); }
       if(bankKeys(d).length){ const ok = await bankAdd(d, { id, faces: fc||false, pos:null, fit:false, by: bridge('me')||'', at: new Date().toISOString() }, src);
         flash = ok ? '📚 Фото сохранено в фотобанк «'+(d.name||'направление')+'» — в следующих КП подставится само.' : '⚠ Фото на картинке, но в фотобанк не сохранилось (сервер недоступен).';
@@ -47946,6 +48994,7 @@
     $$('[data-delprice]').forEach(el=>el.onclick=()=>{ D.prices.splice(+el.dataset.delprice,1); if(!D.prices.length) D.prices.push(blankPrice(true)); save(); rerenderForm(); });
     $$('[data-kpdl]').forEach(el=>el.onclick=download);
     $$('[data-kpcopy]').forEach(el=>el.onclick=()=>copyImage(el,null));
+    attachExtras(host);
     $$('[data-view]').forEach(el=>el.onclick=()=>{ view=el.dataset.view; try{ localStorage.setItem('kpgen_view',view); }catch(e){} rerenderForm(); });
     $$('[data-kpreset]').forEach(el=>el.onclick=()=>{ if(!confirmTwice(el,'Очистить')) return; const id=D.id, kp=D.kpId, lid=D.leadId, cl=D.client; D=defaults(); D.id=id; D.kpId=kp; D.leadId=lid; D.client=cl; pickOpen=false; save(); rerenderForm(); });
     $$('[data-draft]').forEach(el=>el.onchange=async()=>{ const d=(drafts||{})[el.value]; if(!d || d.id===D.id) return; await syncDraft(); switchTo(d); flash=''; rerenderForm(); });
@@ -48315,16 +49364,17 @@
   }
   const presFile = ()=> ('КП_презентация_'+[P.client, P.cover.title, P.dateIso].filter(Boolean).join('_')).replace(/[\\/:*?"<>|\s,.«»]+/g,'_').slice(0,90);
   async function presCanvases(){ await presPreload(); return presSlides().map(sl=> renderSlide(sl, 1, false).c); }
-  async function makePdf(canvases){
+  async function makePdf(canvases, opts){
     const enc = new TextEncoder(), parts = [], offs = []; let len = 0;
     const push = x=>{ const b = typeof x === 'string' ? enc.encode(x) : x; parts.push(b); len += b.length; };
     const obj = (n, body)=>{ offs[n] = len; push(n+' 0 obj\n'+body+'\nendobj\n'); };
     const imgs = await Promise.all(canvases.map(c=> new Promise(r=> c.toBlob(b=> b.arrayBuffer().then(a=> r(new Uint8Array(a))), 'image/jpeg', 0.9))));
-    const n = canvases.length, PW = 1440, PH = 810;
+    const n = canvases.length; let PW = 1440, PH = 810;
     push('%PDF-1.4\n%âãÏÓ\n');
     obj(1, '<< /Type /Catalog /Pages 2 0 R >>');
     obj(2, '<< /Type /Pages /Kids ['+imgs.map((_,i)=> (3+3*i)+' 0 R').join(' ')+'] /Count '+n+' >>');
     imgs.forEach((img,i)=>{ const p = 3+3*i, c = canvases[i];
+      if(opts && opts.auto){ PW = Math.round(c.width/SCALE*0.75); PH = Math.round(c.height/SCALE*0.75); }
       obj(p, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PW} ${PH}] /Resources << /XObject << /Im${i} ${p+2} 0 R >> >> /Contents ${p+1} 0 R >>`);
       const cs = `q ${PW} 0 0 ${PH} 0 0 cm /Im${i} Do Q`; obj(p+1, `<< /Length ${cs.length} >>\nstream\n${cs}\nendstream`);
       offs[p+2] = len; push(`${p+2} 0 obj\n<< /Type /XObject /Subtype /Image /Width ${c.width} /Height ${c.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${img.length} >>\nstream\n`); push(img); push('\nendstream\nendobj\n'); });
