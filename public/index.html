@@ -4980,6 +4980,10 @@
       state.masterPkgCfg = mpk ? JSON.parse(mpk.value) : {};
     }catch(e){ state.masterPkgCfg = {}; }
     try{
+      const cpe = await window.storage.get('ceramics-pay-edits', true);
+      state.ceramicsEdits = cpe ? JSON.parse(cpe.value) : {};
+    }catch(e){ state.ceramicsEdits = {}; }
+    try{
       const mcs = await window.storage.get('master-checklist-scores', true);
       state.masterChecklist = mcs ? JSON.parse(mcs.value) : {};
     }catch(e){ state.masterChecklist = {}; }
@@ -5606,15 +5610,16 @@
       if(!kind) return;
       if(!Array.isArray(e.materialsItems)) e.materialsItems = [];
       if(kind === 'ceramics'){
-        const items = ceramicsEventItems(e);
         const al = (state._ceramicsAlloc && state._ceramicsAlloc.byEvent && state._ceramicsAlloc.byEvent[e.id]) || null;
+        // ровно те же цифры, что в выплате Василене (ступени месяца + ручные правки), см. computeCeramicsAlloc
+        const items = al ? al.qty : ceramicsEventItems(e);
         CERAMICS_PAY_LINES.forEach(l=>{
           const tag = 'autorule:kw:' + l.name.toLowerCase();
-          // Василене — по ступеням месяца (300 / 250 / 220 ₽ за изделие), см. computeCeramicsAlloc
-          const masterCost = (al && al.qty === items) ? al.cost : items*l.rate;
-          const line = items > 0 ? (l.policy === 'master'
-            ? { name: l.name, cost: masterCost, qty: items, source: 'master', payTo: l.payee }
-            : { name: l.name, cost: items*l.rate, qty: items, source: 'studio' }) : null;
+          const allocOk = !!(state._ceramicsAlloc && state._ceramicsAlloc.byEvent);
+          const masterCost = al ? al.cost : (allocOk ? 0 : items*l.rate); // если расчёт месяца не удался — по 300 ₽, как раньше
+          const line = l.policy === 'master'
+            ? ((al || !allocOk) && (masterCost > 0 || items > 0) ? { name: l.name, cost: masterCost, qty: items, source: 'master', payTo: l.payee } : null)
+            : (items > 0 ? { name: l.name, cost: items*l.rate, qty: items, source: 'studio' } : null);
           if(syncAutoLine(e, tag, line)) ch = true;
         });
       } else {
@@ -5655,7 +5660,7 @@
   //    они не сохраняются на сервер, а пересчитываются из графика и настроек при каждом показе.
   //  • Керамика (вся глина: керамика, лепка, гончарный круг): Василене за изделие по ступеням месяца — 1–300-е изделие 300 ₽,
   //    301–500-е 250 ₽, с 501-го 220 ₽. Себестоимость каждого МК считается по ступени, на которую пришлись его изделия
-  //    (изделия месяца нумеруются по дате и времени МК). Вся сумма за месяц — одной выплатой 2-го числа следующего месяца.
+  //    (изделия месяца нумеруются по дате и времени МК). Вся сумма за месяц — одной выплатой в последний день месяца.
   const MASTER_PKG_FROM = '2026-11-01';
   const MASTER_PACKAGES = {
     base:     { label: 'Базовый',  perWeek: 3, salary: 22000 },
@@ -5690,8 +5695,42 @@
     return parts;
   }
   function ceramicsPartsText(parts){ return parts.map(p=> p.n + ' × ' + p.rate + ' ₽').join(' + '); }
+  // изделия по списку гостей: только реальные гости (с именем или телефоном), без возвратов;
+  // у гостя своё число изделий (поле «изделий»), если не указано — по числу мест (обычно 1)
+  function ceramicsItemsFromGuestList(list){
+    return (Array.isArray(list) ? list : []).filter(g=> g && !g.refunded && (String(g.name||'').trim() || String(g.phone||'').trim()))
+      .reduce((t,g)=>{
+        if(g.items!==undefined && g.items!==null && g.items!=='' && !isNaN(parseInt(g.items))) return t + Math.max(0, parseInt(g.items));
+        return t + (Number(g.seats)>0 ? Math.round(Number(g.seats)) : 1);
+      }, 0);
+  }
   function ceramicsEventItems(e){
-    return (e.itemsCount!==undefined && e.itemsCount!==null && !isNaN(e.itemsCount) && Number(e.itemsCount) > 0) ? Number(e.itemsCount) : (Number(e.guests)||0);
+    const num = v=> v!==undefined && v!==null && v!=='' && !isNaN(v);
+    // изделий поправили вручную (кто-то сделал 2, кто-то не пришёл) — это главное, даже если 0
+    if(e.itemsCountAuto === false && num(e.itemsCount)) return Math.max(0, Number(e.itemsCount));
+    const fromList = ceramicsItemsFromGuestList(e.guestList);
+    if(fromList > 0) return fromList;
+    if(num(e.itemsCount) && Number(e.itemsCount) > 0) return Number(e.itemsCount);
+    return Math.max(0, Number(e.guests)||0);
+  }
+  // ручные правки оплаты Василене по мероприятию (руководитель и сама Василена): 'ceramics-pay-edits'
+  // { eventId: { items: число|null, amount: число|null, note, by, at, log: [{by, at, items, amount, note}] } }
+  // items — сколько изделий считать (меняет и нумерацию ступеней дальше по месяцу), amount — сумма за МК вручную
+  function ceramicsEditFor(eid){
+    const r = (state.ceramicsEdits||{})[eid];
+    if(!r) return null;
+    const num = v=> (v!==undefined && v!==null && v!=='' && !isNaN(v)) ? Math.max(0, Math.round(Number(v))) : null;
+    const items = num(r.items), amount = num(r.amount);
+    if(items === null && amount === null) return null;
+    return { ...r, items, amount };
+  }
+  function canEditCeramicsPay(){
+    if(state.currentRole === 'owner') return true;
+    return state.currentRole === 'master' && !!state.loggedInMasterName && pkgNameKeys(CERAMICS_PAYEE).has(pkgKey(state.loggedInMasterName));
+  }
+  function ceramicsEditorName(){
+    if(state.currentRole === 'owner') return 'Руководитель';
+    return state.loggedInMasterName || '—';
   }
   // все изделия из глины по месяцам, по порядку МК → сколько стоит каждое мероприятие и весь месяц
   function computeCeramicsAlloc(){
@@ -5700,16 +5739,25 @@
       .slice().sort((a,b)=> a.date.localeCompare(b.date) || String(a.time||'').localeCompare(String(b.time||'')) || String(a.id).localeCompare(String(b.id)))
       .forEach(e=>{
         const ym = e.date.slice(0,7);
-        const m = byMonth[ym] || (byMonth[ym] = { items: 0, amount: 0, events: 0, futureAmount: 0 });
-        const n = ceramicsEventItems(e);
-        if(n <= 0) return;
+        const m = byMonth[ym] || (byMonth[ym] = { items: 0, amount: 0, events: 0, futureAmount: 0, days: [], edited: 0 });
+        const autoN = ceramicsEventItems(e);
+        const ed = ceramicsEditFor(e.id);
+        const n = (ed && ed.items !== null) ? ed.items : autoN;
+        if(n <= 0 && !(ed && ed.amount !== null && ed.amount > 0)) return;
         const parts = ceramicsTierParts(m.items, n);
-        const cost = parts.reduce((s,p)=> s + p.n*p.rate, 0);
-        byEvent[e.id] = { cost, qty: n, from: m.items, parts };
+        const autoCost = parts.reduce((s,p)=> s + p.n*p.rate, 0);
+        const cost = (ed && ed.amount !== null) ? ed.amount : autoCost;
+        if(ed) m.edited += 1;
+        byEvent[e.id] = { cost, qty: n, from: m.items, parts, autoN, autoCost, edit: ed || null };
+        // по дням: дата — кол-во изделий — сумма (для Василены и для расчёта)
+        let day = m.days[m.days.length-1];
+        if(!day || day.date !== e.date){ day = { date: e.date, items: 0, amount: 0, from: m.items, events: [] }; m.days.push(day); }
+        day.items += n; day.amount += cost;
+        day.events.push({ id: e.id, title: e.title || '', time: e.time || '', items: n, cost, from: m.items, parts, autoN, autoCost, edit: ed || null });
         m.items += n; m.amount += cost; m.events += 1;
         if(e.date > todayStr()) m.futureAmount += cost;
       });
-    Object.values(byMonth).forEach(m=>{ m.parts = ceramicsTierParts(0, m.items); });
+    Object.values(byMonth).forEach(m=>{ m.parts = ceramicsTierParts(0, m.items); m.days.forEach(d=>{ d.parts = ceramicsTierParts(d.from, d.items); }); });
     return { byMonth, byEvent };
   }
   function refreshCeramicsAlloc(){ try{ state._ceramicsAlloc = computeCeramicsAlloc(); }catch(err){ console.warn('ceramics alloc', err); state._ceramicsAlloc = null; } return state._ceramicsAlloc; }
@@ -5816,7 +5864,8 @@
   const MONTH_NOM_RU = ['январь','февраль','март','апрель','май','июнь','июль','август','сентябрь','октябрь','ноябрь','декабрь'];
   function ymLastDay(ym){ const [y, m] = ym.split('-').map(Number); return ym + '-' + String(new Date(y, m, 0).getDate()).padStart(2,'0'); }
   function ymNext(ym){ const [y, m] = ym.split('-').map(Number); const d = new Date(y, m, 1); return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0'); }
-  function ceramicsPayDateText(ym){ const n = ymNext(ym); return '2 ' + MONTH_GEN_RU[Number(n.slice(5,7))-1]; }
+  // все оплаты за изделия — одной суммой в последний день месяца
+  function ceramicsPayDateText(ym){ return Number(ymLastDay(ym).slice(8,10)) + ' ' + MONTH_GEN_RU[Number(ym.slice(5,7))-1]; }
   function buildVirtualSalaryAdj(){
     const out = [];
     const startYm = MASTER_PKG_FROM.slice(0,7);
@@ -6121,8 +6170,155 @@
           <div style="font-size:12px;">${cm ? `${cm.items} изд. за ${mName} в ${cm.events} МК${cm.futureAmount?` (из них по будущим МК: ${formatMoney(cm.futureAmount)})`:''}` : 'В этом месяце изделий из глины пока нет.'}</div>
           ${cm ? `<div style="font-size:12px;margin-top:3px;">${tierLine}</div>` : ''}
           <div style="font-size:11.5px;color:var(--ink-soft);margin-top:4px;">За изделие: 1–300-е — 300 ₽, 301–500-е — 250 ₽, с 501-го — 220 ₽ (считается по всем МК месяца по порядку дат). Сумма идёт в себестоимость этих МК и в зарплату (${escapeHtml(CERAMICS_PAYEE)}), выплата одной суммой ${ceramicsPayDateText(ym)}. Плюс 100 ₽ за изделие — материалы студии.</div>
+          ${cm ? `<details data-cer-details="1" ${(state._cerDetailsOpen || state._cerEditEid)?'open':''} style="margin-top:8px;"><summary style="cursor:pointer;font-size:12.5px;font-weight:600;">🏺 По датам: дата — кол-во изделий — сумма, ссылки на МК и правка (так же видит ${escapeHtml(CERAMICS_PAYEE)})</summary><div style="margin-top:6px;">${ceramicsDaysTableHtml(ym)}</div></details>` : ''}
         </div>
       </div>`;
+  }
+
+  // таблица «дата — кол-во изделий — сумма» за месяц (керамика Василене по ступеням).
+  // Под каждой датой — её МК: название ведёт в карточку мероприятия, «✎» — ручная правка изделий / суммы
+  // (руководитель и Василена; каждая правка подписывается, кто и когда)
+  function ceramicsDaysTableHtml(ym, opts){
+    opts = opts || {};
+    const alloc = state._ceramicsAlloc || refreshCeramicsAlloc() || { byMonth: {} };
+    const cm = (alloc.byMonth||{})[ym];
+    if(!cm || !cm.days || !cm.days.length) return `<div style="font-size:12.5px;color:var(--ink-soft);">В этом месяце изделий из глины пока нет.</div>`;
+    const today = todayStr();
+    const canEdit = canEditCeramicsPay();
+    const th = 'padding:5px 8px;text-align:left;font-weight:600;font-size:11px;color:var(--ink-soft);';
+    const td = 'padding:5px 8px;border-top:1px solid var(--line);vertical-align:top;';
+    const num = 'font-family:var(--font-mono);white-space:nowrap;';
+    const fmtAt = (iso)=>{ const d = iso ? new Date(iso) : null; return d && !isNaN(d) ? pad(d.getDate())+'.'+pad(d.getMonth()+1)+' '+pad(d.getHours())+':'+pad(d.getMinutes()) : ''; };
+    const rateOf = (parts)=> parts.map(p=> (parts.length > 1 ? p.n + ' × ' : '') + p.rate + ' ₽').join(' + ');
+    const rows = cm.days.map(d=>{
+      const future = d.date > today;
+      const head = `<tr style="${future?'color:var(--ink-soft);':''}background:rgba(0,0,0,0.025);">
+        <td style="${td}white-space:nowrap;font-weight:700;">${formatDateText(d.date)}${future?' <span style="font-size:10.5px;font-weight:400;">(впереди)</span>':''}</td>
+        <td style="${td}${num}text-align:right;font-weight:700;">${d.items}</td>
+        <td style="${td}${num}font-size:11.5px;color:var(--ink-soft);">${d.items ? `${d.from+1}–${d.from+d.items}-е · ${rateOf(d.parts)}` : ''}</td>
+        <td style="${td}${num}text-align:right;font-weight:700;">${formatMoney(d.amount)}</td>
+        ${canEdit ? `<td style="${td}"></td>` : ''}
+      </tr>`;
+      const evRows = d.events.map(ev=>{
+        const ed = ev.edit;
+        const editing = canEdit && state._cerEditEid === ev.id;
+        const changedTxt = ed ? `<div style="font-size:11px;color:#8A4A1E;margin-top:2px;">✎ исправлено вручную: ${escapeHtml(ed.by||'—')}${ed.at?' · '+fmtAt(ed.at):''}${ed.note?' — «'+escapeHtml(ed.note)+'»':''}<br>автоматически было: ${ev.autoN} изд.${ed.amount!==null?` · по ступеням вышло бы ${formatMoney(ev.autoCost)}`:''}</div>` : '';
+        const link = `<a href="#" class="sal-evt-open" data-eid="${escapeHtml(ev.id)}" title="Открыть мероприятие" style="color:inherit;text-decoration:underline dotted;cursor:pointer;">${ev.time?escapeHtml(String(ev.time).slice(0,5))+' ':''}${escapeHtml(ev.title||'МК')}</a>`;
+        if(editing){
+          const inp = 'width:78px;padding:4px 6px;border:1px solid var(--line-strong);border-radius:6px;font:inherit;font-size:12.5px;';
+          return `<tr data-cer-row="${escapeHtml(ev.id)}" style="background:#FBEFE4;">
+            <td style="${td}padding-left:18px;" colspan="${canEdit?5:4}">
+              <div style="font-size:12.5px;margin-bottom:6px;">${link}</div>
+              <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;font-size:12px;">
+                <label>Изделий<br><input type="number" min="0" step="1" data-cer-in="items" value="${ed && ed.items!==null ? ed.items : ''}" placeholder="${ev.autoN}" style="${inp}"></label>
+                <label>Сумма, ₽<br><input type="number" min="0" step="1" data-cer-in="amount" value="${ed && ed.amount!==null ? ed.amount : ''}" placeholder="по ступеням" style="${inp}width:100px;"></label>
+                <label style="flex:1;min-width:160px;">Почему исправили<br><input type="text" data-cer-in="note" value="${escapeHtml(ed && ed.note || '')}" placeholder="например: один гость сделал 2 изделия" style="${inp}width:100%;box-sizing:border-box;"></label>
+              </div>
+              <div style="font-size:11px;color:var(--ink-soft);margin:5px 0;">Пустое поле — считается автоматически. Если поменять только «Изделий», сумма пересчитается по ступеням (и номера изделий дальше по месяцу сдвинутся). «Сумма» — точная сумма за этот МК вручную. Число изделий в самом мероприятии можно поправить и в его карточке (ссылка выше).</div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button type="button" class="btn btn-primary" data-cer-save="${escapeHtml(ev.id)}" style="font-size:12px;padding:5px 12px;">Сохранить</button>
+                ${ed ? `<button type="button" class="btn btn-ghost" data-cer-reset="${escapeHtml(ev.id)}" style="font-size:12px;padding:5px 12px;">↺ Вернуть автоматический расчёт</button>` : ''}
+                <button type="button" class="btn btn-ghost" data-cer-cancel="1" style="font-size:12px;padding:5px 12px;">Отмена</button>
+              </div>
+            </td></tr>`;
+        }
+        return `<tr style="${d.date > today?'color:var(--ink-soft);':''}${ed?'background:#FDF6EE;':''}">
+          <td style="${td}padding-left:18px;font-size:12px;">${link}${changedTxt}</td>
+          <td style="${td}${num}text-align:right;font-size:12px;">${ev.items}</td>
+          <td style="${td}${num}font-size:11px;color:var(--ink-soft);">${ev.items ? `${ev.from+1}–${ev.from+ev.items}-е · ${rateOf(ev.parts)}` : ''}${ed && ed.amount!==null ? ' · сумма вручную' : ''}</td>
+          <td style="${td}${num}text-align:right;font-size:12px;">${formatMoney(ev.cost)}</td>
+          ${canEdit ? `<td style="${td}text-align:right;"><button type="button" data-cer-edit="${escapeHtml(ev.id)}" title="Исправить изделия или сумму" style="border:1px solid var(--line-strong);background:#fff;border-radius:6px;padding:2px 8px;font:inherit;font-size:11.5px;cursor:pointer;">✎</button></td>` : ''}
+        </tr>`;
+      }).join('');
+      return head + evRows;
+    }).join('');
+    const tiers = CERAMICS_TIERS.map((t, i)=>{
+      const lo = i ? CERAMICS_TIERS[i-1].upTo : 0;
+      const n = Math.max(0, Math.min(cm.items, t.upTo) - lo);
+      const lbl = t.upTo === Infinity ? `с ${lo+1}-го` : `${lo+1}–${t.upTo}-е`;
+      return `<div style="display:flex;justify-content:space-between;gap:10px;${n?'':'color:var(--ink-soft);'}"><span>${lbl} изделие — ${t.rate} ₽</span><span style="${num}">${n} × ${t.rate} ₽ = ${formatMoney(n*t.rate)}</span></div>`;
+    }).join('');
+    const tierSum = CERAMICS_TIERS.reduce((s, t, i)=>{ const lo = i ? CERAMICS_TIERS[i-1].upTo : 0; return s + Math.max(0, Math.min(cm.items, t.upTo) - lo) * t.rate; }, 0);
+    const manualDiff = cm.amount - tierSum;
+    const foot = 'padding:7px 8px;border-top:2px solid var(--line-strong);';
+    return `
+      <div style="overflow-x:auto;">
+        <table style="width:100%;border-collapse:collapse;font-size:12.5px;">
+          <thead><tr><th style="${th}">Дата</th><th style="${th}text-align:right;">Кол-во изделий</th><th style="${th}">Номера и ставка</th><th style="${th}text-align:right;">Сумма</th>${canEdit?`<th style="${th}"></th>`:''}</tr></thead>
+          <tbody>${rows}</tbody>
+          <tfoot><tr style="font-weight:700;">
+            <td style="${foot}">Итого за месяц</td>
+            <td style="${foot}${num}text-align:right;">${cm.items}</td>
+            <td style="${foot}"></td>
+            <td style="${foot}${num}text-align:right;font-size:14px;">${formatMoney(cm.amount)}</td>
+            ${canEdit?`<td style="${foot}"></td>`:''}
+          </tr></tfoot>
+        </table>
+      </div>
+      <div style="margin-top:8px;font-size:12px;line-height:1.7;background:var(--paper-2,#F2ECDD);border-radius:8px;padding:7px 10px;">
+        ${tiers}
+        ${manualDiff ? `<div style="display:flex;justify-content:space-between;gap:10px;color:#8A4A1E;"><span>Ручные правки сумм</span><span style="${num}">${manualDiff>0?'+':'−'}${formatMoney(Math.abs(manualDiff))}</span></div>` : ''}
+        <div style="display:flex;justify-content:space-between;gap:10px;border-top:1px solid var(--line-strong);margin-top:4px;padding-top:4px;font-weight:700;"><span>К оплате за изделия (${ceramicsPayDateText(ym)})</span><span style="${num}">${formatMoney(cm.amount)}</span></div>
+        ${cm.futureAmount ? `<div style="font-size:11px;color:var(--ink-soft);">Из них по МК, которые ещё впереди: ${formatMoney(cm.futureAmount)} — сумма уточнится, когда они пройдут.</div>` : ''}
+        ${cm.edited ? `<div style="font-size:11px;color:#8A4A1E;">✎ Исправлено вручную мероприятий: ${cm.edited} — они выделены в таблице.</div>` : ''}
+      </div>
+      <div style="font-size:11px;color:var(--ink-soft);margin-top:6px;">Изделия считаются по всем МК с глиной за месяц (керамика, лепка, гончарный круг) по порядку дат и времени: первые 300 — по 300 ₽, с 301-го по 500-е — по 250 ₽, с 501-го — по 220 ₽. Оплата за все изделия месяца — одной суммой ${ceramicsPayDateText(ym)}. Нажмите на название МК, чтобы открыть мероприятие${canEdit?', или «✎», чтобы исправить изделия/сумму':''}.</div>`;
+  }
+  async function saveCeramicsEdit(eid, rec){
+    // перед записью перечитываем с сервера, чтобы не затереть правку, сделанную в это время с другого устройства
+    let cur = {};
+    try{ const r = await window.storage.get('ceramics-pay-edits', true); cur = r ? JSON.parse(r.value) : {}; }catch(e){ cur = { ...(state.ceramicsEdits||{}) }; }
+    if(rec) cur[eid] = rec; else delete cur[eid];
+    const ok = await storageSetWithRetry('ceramics-pay-edits', JSON.stringify(cur));
+    if(!ok) throw new Error('save failed');
+    state.ceramicsEdits = cur;
+  }
+  if(!window.__cerEditBound){
+    window.__cerEditBound = true;
+    document.addEventListener('toggle', (ev)=>{ const d = ev.target; if(d && d.matches && d.matches('[data-cer-details]')) state._cerDetailsOpen = d.open; }, true);
+    document.addEventListener('click', async (ev)=>{
+      const t = ev.target && ev.target.closest ? ev.target.closest('[data-cer-edit],[data-cer-save],[data-cer-reset],[data-cer-cancel]') : null;
+      if(!t || !canEditCeramicsPay()) return;
+      ev.preventDefault();
+      if(t.dataset.cerEdit){ state._cerEditEid = t.dataset.cerEdit; render(); return; }
+      if(t.dataset.cerCancel){ state._cerEditEid = null; render(); return; }
+      const eid = t.dataset.cerSave || t.dataset.cerReset;
+      const prev = (state.ceramicsEdits||{})[eid] || null;
+      const log = (prev && Array.isArray(prev.log)) ? prev.log.slice(-30) : [];
+      const by = ceramicsEditorName(), at = new Date().toISOString();
+      let rec = null;
+      if(t.dataset.cerSave){
+        const row = t.closest('[data-cer-row]');
+        const val = (k)=>{ const el = row && row.querySelector('[data-cer-in="'+k+'"]'); return el ? String(el.value).trim() : ''; };
+        const toNum = (v)=> v === '' ? null : Math.max(0, Math.round(Number(String(v).replace(',', '.'))));
+        const items = toNum(val('items')), amount = toNum(val('amount')), note = val('note');
+        if((items !== null && isNaN(items)) || (amount !== null && isNaN(amount))){ alert('Впишите число'); return; }
+        if(items !== null || amount !== null){
+          rec = { items, amount, note, by, at, log: log.concat([{ by, at, items, amount, note }]) };
+        }
+      }
+      if(!rec && !prev){ state._cerEditEid = null; render(); return; }
+      if(!rec) rec = null;
+      t.disabled = true;
+      try{
+        await saveCeramicsEdit(eid, rec);
+      }catch(err){ t.disabled = false; alert('Не удалось сохранить. Проверьте интернет и попробуйте ещё раз.'); return; }
+      state._cerEditEid = null;
+      // пересчёт: выплата Василене, себестоимость МК (строка «Керамика: изделие — Василена»), зарплата
+      try{ await autoApplyKeywordPayRules(); }catch(err){ console.warn('ceramics edit apply', err); }
+      refreshVirtualSalaryAdj();
+      render();
+    });
+  }
+  // «Моя зарплата» у Василены: изделия из глины по датам
+  function renderMyCeramicsSection(ym, myName){
+    if(!ym || !myName || ym < KEYWORD_PAY_FROM.slice(0,7)) return '';
+    if(!pkgNameKeys(CERAMICS_PAYEE).has(pkgKey(myName))) return '';
+    const mName = MONTH_NOM_RU[Number(ym.slice(5,7))-1];
+    return `<div class="analytics-section" id="my-ceramics-section">
+      <h4 style="margin-top:0;">🏺 Мои изделия из глины — ${mName}</h4>
+      ${ceramicsDaysTableHtml(ym)}
+    </div>`;
   }
   // «Моя зарплата» у мастера: своя оценка по чек-листу за обе половины месяца (только просмотр)
   function renderMyChecklistSection(ym, myName){
@@ -34811,6 +35007,7 @@
         </div>
       </div>
       ${(()=>{ try{ const c = state.analyticsCursor || new Date(); return renderMyChecklistSection(c.getFullYear()+'-'+String(c.getMonth()+1).padStart(2,'0'), resolvedName || myName); }catch(e){ return ''; } })()}
+      ${(()=>{ try{ const c = state.analyticsCursor || new Date(); return renderMyCeramicsSection(c.getFullYear()+'-'+String(c.getMonth()+1).padStart(2,'0'), resolvedName || myName); }catch(e){ return ''; } })()}
       ${(myMissingReports.length > 0 && reportsRequiredNow()) ? `
         <div class="analytics-section" style="border:1px solid var(--status-red);">
           <h4 style="color:var(--status-red);">📝 Не сдано отчётов: ${myMissingReports.length}</h4>
@@ -44227,7 +44424,7 @@
   function recalcEventAutoFields(e){
     const gl = Array.isArray(e.guestList) ? e.guestList : [];
     if(e.itemsCountAuto !== false){
-      if(isCeramicsEvent(e.title||'') && gl.length) e.itemsCount = gl.reduce((t,g)=> t + ((g.items!==undefined && g.items!==null && !isNaN(parseInt(g.items))) ? Math.max(0, parseInt(g.items)) : 1), 0);
+      if(isCeramicsEvent(e.title||'') && gl.length) e.itemsCount = ceramicsItemsFromGuestList(gl);
       else if(isCeramicsEvent(e.title||'')) e.itemsCount = e.guests;
     }
     try{ if(e.host && e.masterPayAuto !== false) e.masterPay = masterPayForGuests(e.guests, e.host, e.title); }catch(err){}
@@ -45330,10 +45527,7 @@
       const titleEl = overlay.querySelector('#f-title');
       const ceramics = titleEl && isCeramicsEvent(titleEl.value);
       if(ceramics && guestListArr.length > 0){
-        const totalItems = guestListArr.reduce((s,g)=>{
-          const v = (g.items!==undefined && g.items!==null && !isNaN(parseInt(g.items))) ? Math.max(0, parseInt(g.items)) : 1;
-          return s + v;
-        }, 0);
+        const totalItems = ceramicsItemsFromGuestList(guestListArr);
         itemsInput.value = totalItems;
         itemsInput.dataset.auto = 'true';
         itemsInput.readOnly = true;
@@ -45377,7 +45571,7 @@
           <div style="display:flex;gap:8px;align-items:center;">
             <input type="text" class="guest-name" data-gid="${g.id}" value="${escapeHtml(g.name||'')}" placeholder="Имя гостя" style="flex:1;min-width:0;border:1px solid ${g.name&&g.name.trim()?'var(--line-strong)':'var(--status-red)'};border-radius:var(--radius);padding:6px 8px;font-family:var(--font-body);font-size:12.5px;">
             <input type="number" class="guest-seats" data-gid="${g.id}" value="${g.seats||1}" min="1" step="1" title="Количество мест, за которые платит этот гость" style="width:52px;flex-shrink:0;border:1px solid var(--line-strong);border-radius:var(--radius);padding:6px 8px;font-family:var(--font-body);font-size:12.5px;">
-            <input type="number" class="guest-items" data-gid="${g.id}" value="${(g.items!==undefined&&g.items!==null)?g.items:1}" min="0" step="1" title="Сколько изделий сделал этот гость" style="width:52px;flex-shrink:0;display:${showItemsPerGuest?'block':'none'};border:1px solid var(--line-strong);border-radius:var(--radius);padding:6px 8px;font-family:var(--font-body);font-size:12.5px;">
+            <input type="number" class="guest-items" data-gid="${g.id}" value="${(g.items!==undefined&&g.items!==null)?g.items:(Number(g.seats)>0?Math.round(Number(g.seats)):1)}" min="0" step="1" title="Сколько изделий сделал этот гость" style="width:52px;flex-shrink:0;display:${showItemsPerGuest?'block':'none'};border:1px solid var(--line-strong);border-radius:var(--radius);padding:6px 8px;font-family:var(--font-body);font-size:12.5px;">
             ${(canTransferGuests() && !g.refunded && !state.modal.isNew) ? `<button type="button" class="guest-move" data-gid="${g.id}" title="Перенести на другое мероприятие" style="background:none;border:1px solid var(--line-strong);border-radius:8px;cursor:pointer;font-size:13px;padding:3px 8px;flex-shrink:0;">↪</button>` : ''}
             <button type="button" class="guest-remove" data-gid="${g.id}" title="Удалить гостя" style="background:none;border:none;color:var(--danger);cursor:pointer;font-size:16px;line-height:1;flex-shrink:0;">✕</button>
           </div>
@@ -46293,7 +46487,7 @@
       // "Гости по отдельности" теперь единственное место, где фиксируется, кто пришёл — считаем оттуда
       const guestListForSave = guestListArr.map(g=>({
         id: g.id, name: (g.name||'').trim(), seats: Math.max(1, parseInt(g.seats)||1),
-        items: (g.items!==undefined && g.items!==null && !isNaN(parseInt(g.items))) ? Math.max(0, parseInt(g.items)) : 1,
+        items: (g.items!==undefined && g.items!==null && !isNaN(parseInt(g.items))) ? Math.max(0, parseInt(g.items)) : (Number(g.seats)>0 ? Math.round(Number(g.seats)) : 1),
         phone: (g.phone||'').trim(), comment: (g.comment||'').trim(),
         expected: (g.isBlogger || g.isRedo) ? 0 : ((g.expected!==undefined && g.expected!==null && g.expected!=='' && !isNaN(g.expected)) ? Math.round(Number(g.expected)*100)/100 : null),
         isBlogger: !!g.isBlogger,
