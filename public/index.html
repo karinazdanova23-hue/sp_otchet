@@ -4271,9 +4271,9 @@
     master: ['host','masters','analytics','my-orders','matreq','reportsfeed','calendar'],
     manager: ['certificates','calendar','reference','reference','planprogress','prep','marketing','book','host','analytics'],
     assistant: ['partners','calendar','adminshift','reference','certificates','book','cashbox','reference','prep','marketing','masters','host','analytics'],
-    admin: ['calendar','adminshift','reference','prep','cashbox','book','procurement','certificates','masters','reference','marketing','host','analytics'],
+    admin: ['calendar','adminshift','reference','prep','cashbox','book','procurement','certificates','masters','reference','marketing','host','analytics','salary'],
     marketer: ['marketing','calendar','masters','reference','planprogress','analytics','certificates','host'],
-    owner: ['calendar','summary','feedback','adminshift','reference','analytics','book','cashbox','certificates','procurement','marketing','prep','reference','host','masters'],
+    owner: ['calendar','summary','feedback','adminshift','reference','analytics','salary','book','cashbox','certificates','procurement','marketing','prep','reference','host','masters'],
     smm: ['marketing','masters','reportsfeed','calendar','host'],
   };
   const DEFAULT_ROLE_CODES = { hostess:'1111', master:'2222', manager:'3333', marketer:'6666', smm:'7777', assistant:'4444', admin:'5555', owner:'0000' };
@@ -4347,6 +4347,8 @@
     if(view==='book') return roleCanAccessBook(role);
     if(view==='cashbox') return roleCanAccessCashbox(role);
     if(view==='analytics') return roleCanAccessAnalytics(role) || !!ctx.master || !!ctx.hostess;
+    // 💰 Зарплата — отдельный раздел (то же, что «Аналитика → Зарплата»): руководитель и старший администратор
+    if(view==='salary') return (role === 'owner' || role === 'admin') && !ctx.master && !ctx.hostess;
     if(view==='my-orders') return !!ctx.master;
     if(view==='matreq') return !roleCanAccessProcurement(role);
     if(view==='reportsfeed') return true; // лента отчётов — для всех сотрудников (после входа)
@@ -4395,6 +4397,7 @@
     const role = state.currentRole;
     const base = canAccessViewBase(view, role, { master: !!state.loggedInMasterName, hostess: !!state.loggedInHostessName });
     if(!role || role === 'owner' || view === 'today' || view === 'my-orders') return base;
+    if(view === 'salary') return base && canAccessView('analytics'); // закрыта «Аналитика» по настройкам доступа — закрыта и зарплата
     if(view === 'adminshift' && role === 'manager') return true; // чек-лист дня менеджеру открыт всегда, как администраторам — их чек-лист
     if(!ACCESS_BLOCKS.some(b=> b[0] === view)) return base;
     const rules = blockAccessCfg().positions;
@@ -4979,6 +4982,10 @@
       const mpk = await window.storage.get('master-packages', true);
       state.masterPkgCfg = mpk ? JSON.parse(mpk.value) : {};
     }catch(e){ state.masterPkgCfg = {}; }
+    try{
+      const mat = await window.storage.get('master-attendance', true);
+      state.masterAttendance = mat ? JSON.parse(mat.value) : {};
+    }catch(e){ state.masterAttendance = {}; }
     try{
       const cpe = await window.storage.get('ceramics-pay-edits', true);
       state.ceramicsEdits = cpe ? JSON.parse(cpe.value) : {};
@@ -9258,7 +9265,7 @@
       html += renderCalendar();
     } else if(state.view === 'host'){
       html += renderHostView();
-    } else if(state.view === 'analytics'){
+    } else if(state.view === 'analytics' || state.view === 'salary'){
       html += renderAnalytics();
     } else if(state.view === 'my-orders'){
       html += renderMyOrdersView();
@@ -9305,7 +9312,7 @@
     try{ attachNavGroupTabs(); }catch(e){}
     if(state.view === 'calendar'){ attachCalendarEvents(); }
     else if(state.view === 'host'){ attachHostEvents(); }
-    else if(state.view === 'analytics'){ attachAnalyticsEvents(); }
+    else if(state.view === 'analytics' || state.view === 'salary'){ attachAnalyticsEvents(); }
     else if(state.view === 'my-orders'){ /* только чтение, обработчики не нужны */ }
     else if(state.view === 'matreq'){ attachMatReqEvents(); }
     else if(state.view === 'reference'){ attachCatalogHubEvents(); }
@@ -10058,6 +10065,9 @@
     }
     if(roleCanAccessAnalytics(role) || state.loggedInMasterName || state.loggedInHostessName){
       buttons.push({key:'analytics', html: `<button data-view="analytics" class="${state.view==='analytics'?'active':''}">${(state.loggedInMasterName || state.loggedInHostessName) ? '💰 Моя зарплата' : 'Аналитика'}</button>`});
+    }
+    if(canAccessView('salary')){
+      buttons.push({key:'salary', html: `<button data-view="salary" class="${state.view==='salary'?'active':''}">💰 Зарплата</button>`});
     }
     if(role && !roleCanAccessProcurement(role)){
       buttons.push({key:'matreq', html: `<button data-view="matreq" class="${state.view==='matreq'?'active':''}">🧺 Материалы</button>`});
@@ -29805,6 +29815,7 @@
             ${canPos ? (()=>{ const ids = staffPositionsOf(n); return `<div style="display:flex;gap:6px;margin-bottom:4px;">${staffPosSelectHtml(n, 0, ids[0]||'')}${staffPosSelectHtml(n, 1, ids[1]||'')}</div>`; })() : ''}
             <div style="display:flex;gap:6px;"><input type="password" autocomplete="new-password" class="staff-pw-input" data-name="${escapeHtml(n)}" placeholder="без личного пароля" value="${escapeHtml(dv)}" style="flex:1;"><button type="button" class="btn btn-ghost staff-pw-gen" data-name="${escapeHtml(n)}" title="Сгенерировать новый пароль" style="padding:4px 8px;font-size:13px;">🎲</button>
             <div style="display:flex;gap:6px;align-items:center;margin-top:4px;"><span style="font-size:13px;">📞</span><input type="tel" class="staff-phone-input" data-name="${escapeHtml(n)}" placeholder="телефон (для переадресации и связи)" value="${escapeHtml(staffPhoneFmt((staffPosData().phones||{})[spKey(n)] || ''))}" style="flex:1;" inputmode="tel" autocomplete="off"></div>
+            <div style="display:flex;gap:6px;align-items:center;margin-top:4px;"><span style="font-size:13px;">✈️</span><input type="text" class="staff-tg-input" data-name="${escapeHtml(n)}" placeholder="ник в Telegram, например @vasilena" value="${escapeHtml((staffPosData().tg||{})[spKey(n)] || '')}" style="flex:1;" autocomplete="off" autocapitalize="off">${(()=>{ const l = staffTgLink(n); return l ? `<a href="${escapeHtml(l.url)}" target="_blank" rel="noopener" style="font-size:12px;white-space:nowrap;" title="Открыть диалог в Telegram">💬 диалог${l.byNick ? '' : ' (по номеру)'}</a>` : ''; })()}</div>
             ${isOwnerRole && !staffPositionsOf(n).some(id=> (staffPositionById(id)||{}).access === 'owner') ? `<button type="button" class="btn btn-ghost staff-fire-btn" data-name="${escapeHtml(n)}" title="Сотрудник уволился" style="padding:4px 10px;font-size:12px;color:var(--danger);">Уволить</button>` : ''}</div>
           </div>`;
         })}
@@ -32000,7 +32011,7 @@
   }
   function renderAnalytics(){
     if(state.currentRole === 'marketer' && state.analyticsMode === 'kpi') state.analyticsMode = 'overview';
-    if(state.analyticsMode === 'kpi' && !state.loggedInMasterName && !state.loggedInHostessName) return analyticsModeSwitchHtml() + renderKpiView();
+    if(state.view !== 'salary' && state.analyticsMode === 'kpi' && !state.loggedInMasterName && !state.loggedInHostessName) return analyticsModeSwitchHtml() + renderKpiView();
     const cursor = state.analyticsCursor;
     // "старший администратор" видит аналитику, но без денежных показателей — только операционные вещи
     // (заполняемость, планы по количеству, отчёты и т.п.); финансовые вкладки/суммы скрыты для этой роли
@@ -32837,7 +32848,7 @@
       ` : ''}
     `;
 
-    if(total === 0 && !state.loggedInMasterName && !state.loggedInHostessName){
+    if(total === 0 && !state.loggedInMasterName && !state.loggedInHostessName && state.view !== 'salary'){
       const analyticsPanel_netprofit_empty = `
         <div class="analytics-section">
           <div style="font-size:24px;font-family:var(--font-display);font-weight:600;color:${netProfit>=0?'var(--status-green)':'var(--status-red)'};margin-bottom:4px;">${formatMoney(netProfit)}${npSharePct(netProfit, npTotalRevenue)}</div>
@@ -33456,6 +33467,7 @@
     // Зарплаты: руководитель видит всё; старший админ — только мастеров и админов; остальные роли — никаких
     const FIN_TABS = state.currentRole==='admin' ? FIN_TABS_ALL.filter(t=>t.id==='salary') : (state.currentRole==='owner' ? FIN_TABS_ALL : FIN_TABS_ALL.filter(t=>t.id!=='salary' && t.id!=='profit'));
     let activeFinTab = (state.loggedInMasterName || state.loggedInHostessName) ? 'salary' : (state.analyticsFinTab || 'revenue');
+    if(state.view === 'salary') activeFinTab = 'salary';
     if(!state.loggedInMasterName && !state.loggedInHostessName){
       if(state.currentRole==='admin') activeFinTab = 'salary';
       else if(state.currentRole!=='owner' && (activeFinTab==='salary' || activeFinTab==='profit')) activeFinTab = 'revenue';
@@ -34189,6 +34201,19 @@
       ${state.currentRole==='admin' ? finContent : (!isAdminFinRestricted ? finTabsHtml : '')}
       ${state.currentRole==='admin' ? '' : (!isAdminFinRestricted ? finContent : '')}
     `;
+    if(state.view === 'salary' && !state.loggedInMasterName && !state.loggedInHostessName){
+      return `
+      <div class="cal-nav">
+        <div class="month-label">💰 Зарплата · ${monthLabel}</div>
+        <div class="cal-nav-btns">
+          <button class="today-btn" id="an-today">текущий месяц</button>
+          <button class="nav-btn" id="an-prev">‹</button>
+          <button class="nav-btn" id="an-next">›</button>
+        </div>
+      </div>
+      ${salaryChecksBlock}
+      ${finContent}`;
+    }
     if(state.loggedInMasterName){
       return renderPersonalMasterSalaryView(monthLabel, combinedMasterTotals, masterEventDetails, masterAdjustmentDetails, combinedGrandTotal, hostSalaryH1, hostSalaryH2);
     }
@@ -35098,7 +35123,7 @@
       const h = sec.querySelector(':scope > h4');
       if(!h || h.classList.contains('collapsible-h4')) return;
       // ключ без сумм/чисел после «:» и «(» — иначе при каждом изменении цифр раздел «забывал» своё состояние
-      const key = (state.analyticsFinTab || '') + '|' + h.textContent.trim().replace(/[:(].*$/, '').replace(/[\d\s.,₽%+−-]+$/, '').trim();
+      const key = (state.view === 'salary' ? 'salarypage' : (state.analyticsFinTab || '')) + '|' + h.textContent.trim().replace(/[:(].*$/, '').replace(/[\d\s.,₽%+−-]+$/, '').trim();
       h.classList.add('collapsible-h4');
       h.title = 'Свернуть / развернуть';
       const apply = (collapsed)=>{
@@ -35107,7 +35132,7 @@
       };
       // по умолчанию все разделы свёрнуты (кроме личной «Моя зарплата» у мастера/админа); раскрытое вручную запоминается
       const saved = state.collapsedSections[key];
-      apply(saved === undefined ? !(state.loggedInMasterName || state.loggedInHostessName) : !!saved);
+      apply(saved === undefined ? !(state.loggedInMasterName || state.loggedInHostessName || state.view === 'salary') : !!saved);
       h.addEventListener('click', ev=>{
         if(ev.target.closest('button,a,input,select,textarea')) return;
         const now = !sec.classList.contains('is-collapsed');
@@ -36513,12 +36538,33 @@
           <div class="mk-sec"><div class="mk-sec-h">📝 Описание (справочник, бриф и КП)</div>
             <textarea class="ec-desc" rows="3" data-orig="${escapeHtml(desc)}" data-base="${escapeHtml(refItem ? (refItem.desc||'') : '')}" placeholder="Что будут делать гости, что заберут с собой">${escapeHtml(desc)}</textarea>
           </div>
+          ${ecDecorHtml(isNew ? '' : itemLike.name, isNew)}
           ${isNew ? '' : ecKpHtml(itemLike)}
           ${ecRefPricesHtml(itemLike.name, entries, canPrice)}
         </div>
       </details>`;
   }
   // МК, которые есть только в справочнике (выездные, на заказ, детские и т.п.) — описание, КП и цены тоже правятся здесь
+  // 🧺 скатерть и фартук МК — для подсказки в чек-листе админов. «Авто» — по правилу (краски → без скатерти, серый фартук)
+  function ecDecorHtml(name, isNew){
+    const inf = isNew ? {} : mkInfoOf(name);
+    let paint = false; try{ paint = !isNew && aclIsPaintTitle(name); }catch(e){}
+    const autoA = isNew ? 'по правилу' : (paint ? 'серый' : 'бежевый'), autoC = isNew ? 'по правилу' : (paint ? 'не нужна' : 'нужна');
+    const sel = 'width:auto;font-size:12.5px;';
+    return `<div class="mk-sec"><div class="mk-sec-h">🧺 Скатерть и фартук <span style="font-weight:400;color:var(--ink-soft);font-size:11.5px;">— подсказка админам в чек-листе</span></div>
+      <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:center;">
+        <label class="mk-mini">🎽 фартук <select class="ec-apron" style="${sel}">
+          <option value="" ${!inf.apron?'selected':''}>авто (${escapeHtml(autoA)})</option>
+          <option value="серый" ${inf.apron==='серый'?'selected':''}>серый</option>
+          <option value="бежевый" ${inf.apron==='бежевый'?'selected':''}>бежевый</option></select></label>
+        <label class="mk-mini">🧺 скатерть <select class="ec-cloth" style="${sel}">
+          <option value="" ${!inf.cloth?'selected':''}>авто (${escapeHtml(autoC)})</option>
+          <option value="нужна" ${inf.cloth==='нужна'?'selected':''}>нужна</option>
+          <option value="не нужна" ${inf.cloth==='не нужна'?'selected':''}>не нужна</option></select></label>
+      </div>
+      <div style="font-size:11px;color:var(--ink-soft);margin-top:4px;">«Авто»: МК с красками — без скатерти, фартук серый; остальные — скатерть, фартук бежевый (ангобы — не краски).</div>
+    </div>`;
+  }
   function refOnlyCardHtml(name, entries){
     const item = entries[0].item;
     const desc = refItemDesc(item);
@@ -36529,6 +36575,7 @@
           <div class="mk-sec"><div class="mk-sec-h">📝 Описание (справочник, бриф и КП)</div>
             <textarea class="ec-desc" rows="3" data-orig="${escapeHtml(desc)}" data-base="${escapeHtml(item.desc||'')}">${escapeHtml(desc)}</textarea>
           </div>
+          ${ecDecorHtml(item.name, false)}
           ${ecKpHtml(item)}
           ${ecRefPricesHtml(item.name, entries, refCanEdit())}
         </div>
@@ -36667,6 +36714,9 @@
         const info = { ...(state.mkInfo[name] || {}) }; const before = JSON.stringify(info);
         const dEl = card.querySelector('.ec-desc');
         if(dEl){ const v = dEl.value.trim(); if(v && v !== (dEl.dataset.base||'').trim()) info.desc = v; else delete info.desc; }
+        const apEl = card.querySelector('.ec-apron'), clEl = card.querySelector('.ec-cloth');
+        if(apEl){ if(apEl.value) info.apron = apEl.value; else delete info.apron; }
+        if(clEl){ if(clEl.value) info.cloth = clEl.value; else delete info.cloth; }
         if(JSON.stringify(info) !== before){ if(Object.keys(info).length) state.mkInfo[name] = info; else delete state.mkInfo[name]; infoCh = true; }
         card.querySelectorAll('.ec-vdur').forEach(inp=>{
           const dn = inp.dataset.dname || name; const inf = { ...(state.mkInfo[dn] || {}) }; const b0 = JSON.stringify(inf);
@@ -41285,11 +41335,118 @@
     aclDayEvents(tom, true).forEach(e=> aclHostsOf(e).forEach(n=>{ const k = n.toLowerCase(); if(!by.has(k)) by.set(k, { name:n, evs:[] }); by.get(k).evs.push(e); }));
     return { tom, list: [...by.values()] };
   }
-  function aclReminderText(m, tom){
+  // скрипт напоминания мастерам — руководитель меняет прямо в чек-листе (хранится в шаблоне админов: remScript)
+  const ACL_REM_DEFAULT = '{имя}, добрый вечер! Напоминаем: завтра, {дата}, {мк}. Ждём вас 🤍';
+  const ACL_REM_VARS = [['{имя}','имя мастера'],['{дата}','дата, напр. 02.12'],['{день}','день недели'],['{мк}','«в 12:00 — мастер-класс «Керамика»» (все его МК)'],['{время}','время первого МК'],['{пространство}','где проходит']];
+  function aclRemScript(){ const t = aclTpl('admin'); return (t.remScript && String(t.remScript).trim()) ? String(t.remScript) : ACL_REM_DEFAULT; }
+  function aclReminderText(m, tom, script){
     const d = parseDate(tom); const dd = pad(d.getDate()) + '.' + pad(d.getMonth()+1);
     const first = m.name.split(/\s+/)[0];
-    return `${first}, добрый вечер! Напоминаем: завтра, ${dd}, ` + m.evs.map(e=> `в ${e.time} — мастер-класс «${e.title||'МК'}»`).join('; ') + `. Ждём вас 🤍`;
+    const mk = m.evs.map(e=> `в ${e.time} — мастер-класс «${e.title||'МК'}»`).join('; ');
+    const spaces = [...new Set(m.evs.map(e=> (getSpace(e.spaceId)||{}).name).filter(Boolean))].join(', ');
+    return String(script || aclRemScript()).replace(/\{имя\}/g, first).replace(/\{дата\}/g, dd).replace(/\{день\}/g, ACL_DOW_FULL[d.getDay()].toLowerCase())
+      .replace(/\{мк\}/g, mk).replace(/\{время\}/g, (m.evs[0] && m.evs[0].time) || '').replace(/\{пространство\}/g, spaces);
   }
+  // ---- 🍷 вино: мероприятия ближайших 3 дней, где нужно вино (свидания и «Керамика, кино и вино») ----
+  const ACL_WINE_TASK_RE = /(^|[^а-яё])вин(о|а|у)?([^а-яё]|$)/i;
+  const ACL_WINE_EV_RE = /свидан|(^|[^а-яё])вино([^а-яё]|$)/i;
+  function aclWineEvents(ds){
+    const until = addDaysIso(ds, 2);
+    return (state.events||[]).filter(e=> e && e.date && e.date >= ds && e.date <= until && e.status !== 'cancelled' && ACL_WINE_EV_RE.test(String(e.title||''))
+      && !(typeof isOpenMasterSlot === 'function' && isOpenMasterSlot(e)) && !(typeof isUnassignedSlotProposal === 'function' && isUnassignedSlotProposal(e)))
+      .sort((a,b)=> (a.date + (a.time||'')).localeCompare(b.date + (b.time||'')));
+  }
+  function aclWineHtml(ds){
+    const evs = aclWineEvents(ds);
+    const head = `<div style="font-weight:600;margin-bottom:3px;">🍷 Где нужно вино — ${escapeHtml(aclDateText(ds))} и ещё 2 дня</div>`;
+    if(!evs.length) return `<div class="acl-extra">${head}<div class="acl-sub">Свиданий и «Керамика, кино и вино» в эти дни нет.</div></div>`;
+    let total = 0;
+    const rows = evs.map(e=>{
+      const sp = getSpace(e.spaceId) || {};
+      let g = 0; try{ g = scheduleGuestsCount(e); }catch(err){} if(!g) g = Number(e.guests) || 0; total += g;
+      return `<div style="display:flex;gap:8px;align-items:baseline;flex-wrap:wrap;padding:2px 0;">
+        <span style="min-width:96px;">${escapeHtml(aclDateText(e.date).replace(/\s\d{4}$/, ''))}</span><b>${escapeHtml(e.time||'')}</b>
+        <span style="flex:1;min-width:140px;">«${escapeHtml(e.title||'МК')}»${sp.name ? ' · ' + escapeHtml(sp.name) : ''}</span>
+        <span class="acl-sub">гостей: <b>${g || '—'}</b></span>
+        <button class="acl-mini-btn" data-acl-openev="${escapeHtml(e.id)}" title="Открыть мероприятие">📅</button></div>`;
+    }).join('');
+    return `<div class="acl-extra">${head}${rows}<div class="acl-sub" style="margin-top:3px;">Всего мероприятий: ${evs.length} · гостей: ${total}. Не хватает вина — сообщите старшему администратору.</div></div>`;
+  }
+  // ---- 🧺 скатерти и фартуки по мастер-классам ----
+  // Правило руководителя: МК с красками — без скатерти, фартук серый; все остальные — скатерть, фартук бежевый.
+  // «С красками» — по словам в названии МК (список правится в чек-листе). Ангобы, глазурь, красители смолы — не краски.
+  // Для отдельных МК можно задать своё (таблица «Исключения») — она главнее правила.
+  const ACL_PAINT_KEYS_DEFAULT = 'акрил, краск, роспис, рисован, живопис, этюд, вином, кофейн, дофамин, флюид, неон, аквагрим, мем, портрет, по номерам, отпечат, фактурн, фактура, аффирмац, питомц, написание картин';
+  const ACL_NOPAINT_KEYS_DEFAULT = 'керамик, гончар, глин, смол, эпокс';
+  const aclKeyList = (str)=> String(str||'').toLowerCase().replace(/ё/g,'е').split(/[,;\n]/).map(x=> x.trim()).filter(Boolean);
+  const aclTitleKey = (e)=> String(e && e.title || '').toLowerCase().replace(/ё/g,'е');
+  function aclPaintKeys(){ const t = aclTpl('admin'); return typeof t.paintKeys === 'string' ? t.paintKeys : ACL_PAINT_KEYS_DEFAULT; }
+  function aclNoPaintKeys(){ const t = aclTpl('admin'); return typeof t.noPaintKeys === 'string' ? t.noPaintKeys : ACL_NOPAINT_KEYS_DEFAULT; }
+  function aclIsPaintTitle(title){
+    const tt = String(title||'').toLowerCase().replace(/ё/g,'е');
+    return aclKeyList(aclPaintKeys()).some(k=> tt.includes(k)) && !aclKeyList(aclNoPaintKeys()).some(k=> tt.includes(k));
+  }
+  function aclDecorRules(){ const t = aclTpl('admin'); return Array.isArray(t.decor) ? t.decor.filter(r=> r && String(r.key||'').trim()) : []; }
+  // скатерть/фартук из карточки МК в каталоге (если там выбрано вручную)
+  function mkDecorOf(title){
+    const all = state.mkInfo || {}; const k = normName(title || '');
+    let inf = all[title]; if(!inf){ const hit = Object.keys(all).find(n=> normName(n) === k); inf = hit ? all[hit] : null; }
+    return inf && (inf.apron || inf.cloth) ? { apron: inf.apron || '', cloth: inf.cloth || '' } : null;
+  }
+  function aclDecorFor(e){
+    const title = aclTitleKey(e);
+    const paint = aclIsPaintTitle(e && e.title);
+    const card = mkDecorOf(e && e.title);
+    if(card){
+      const apron = card.apron || (paint ? 'серый' : 'бежевый');
+      const cloth = card.cloth || (paint ? 'не нужна' : 'нужна');
+      return { cloth, apron, note: '', card: true, paint: apron === 'серый' };
+    }
+    const manual = aclDecorRules().find(r=> aclKeyList(r.key).some(k=> title.includes(k)));
+    if(manual) return { ...manual, manual: true };
+    return paint ? { cloth: 'не нужна', apron: 'серый', note: 'МК с красками', auto: true, paint: true }
+                 : { cloth: 'нужна', apron: 'бежевый', note: '', auto: true, paint: false };
+  }
+  function aclDecorLine(e){
+    const r = aclDecorFor(e);
+    const cloth = String(r.cloth||'').trim() || '—', apron = String(r.apron||'').trim() || '—';
+    const bg = r.paint ? '#ECEAE6' : '#F4EEDF';
+    return `<div class="acl-decor" style="font-size:12.5px;margin:2px 0 4px;padding:4px 8px;border-radius:6px;background:${bg};">🧺 Скатерть: <b>${escapeHtml(cloth)}</b> · 🎽 Фартук: <b>${escapeHtml(apron)}</b>${String(r.note||'').trim() ? ` <span class="acl-sub">· ${escapeHtml(r.note)}</span>` : ''}${r.manual ? ' <span class="acl-sub">· исключение</span>' : ''}${r.card ? ' <span class="acl-sub">· из каталога</span>' : ''}</div>`;
+  }
+  function aclDecorForm(){
+    const cur = aclDecorRules();
+    const rows = cur.length ? cur : [{ key:'', cloth:'', apron:'', note:'' }];
+    const inp = 'padding:5px 7px;border:1px solid var(--line-strong);border-radius:6px;font:inherit;font-size:12.5px;box-sizing:border-box;';
+    return `<div class="acl-form" id="acl-decor-form" style="margin:4px 0 10px;">
+      <div style="font-weight:600;margin-bottom:4px;">🧺 Скатерти и фартуки</div>
+      <div style="font-size:12.5px;margin-bottom:6px;">Правило: <b>МК с красками</b> — скатерть не нужна, фартук <b>серый</b>. <b>Все остальные</b> — скатерть нужна, фартук <b>бежевый</b>. Ангобы, глазурь и красители для смолы — не краски.</div>
+      <label style="display:block;font-size:12px;margin-bottom:6px;">МК с красками — слова в названии (через запятую, достаточно части слова)
+        <textarea id="acl-paint-keys" rows="2" style="${inp}width:100%;">${escapeHtml(aclPaintKeys())}</textarea></label>
+      <label style="display:block;font-size:12px;margin-bottom:6px;">…но это НЕ краски, даже если слово выше совпало
+        <textarea id="acl-nopaint-keys" rows="1" style="${inp}width:100%;">${escapeHtml(aclNoPaintKeys())}</textarea></label>
+      <div id="acl-paint-preview" class="acl-sub" style="margin-bottom:8px;">${aclPaintPreviewHtml()}</div>
+      <div style="font-weight:600;font-size:12.5px;margin:6px 0 2px;">Исключения — если для какого-то МК нужно по-другому</div>
+      <div class="acl-sub" style="margin-bottom:4px;">Строка главнее правила. Берётся первая подходящая сверху. Пустые строки не сохраняются.</div>
+      <div style="overflow-x:auto;"><table style="width:100%;border-collapse:collapse;font-size:12.5px;" id="acl-decor-table">
+        <thead><tr style="text-align:left;color:var(--ink-soft);font-size:11px;"><th style="padding:3px;">Слова в названии МК</th><th style="padding:3px;">Скатерть</th><th style="padding:3px;">Фартук</th><th style="padding:3px;">Примечание</th><th></th></tr></thead>
+        <tbody>${rows.map(r=> `<tr data-decor-row="1">
+          <td style="padding:3px;"><input data-d="key" value="${escapeHtml(r.key||'')}" placeholder="например: кофейн" style="${inp}width:100%;min-width:150px;"></td>
+          <td style="padding:3px;"><input data-d="cloth" value="${escapeHtml(r.cloth||'')}" placeholder="нужна / не нужна" style="${inp}width:100%;min-width:120px;"></td>
+          <td style="padding:3px;"><input data-d="apron" value="${escapeHtml(r.apron||'')}" placeholder="серый / бежевый" style="${inp}width:100%;min-width:110px;"></td>
+          <td style="padding:3px;"><input data-d="note" value="${escapeHtml(r.note||'')}" placeholder="необязательно" style="${inp}width:100%;min-width:110px;"></td>
+          <td style="padding:3px;white-space:nowrap;"><button type="button" class="acl-mini-btn" data-decor-up title="Выше">↑</button><button type="button" class="acl-mini-btn" data-decor-del title="Удалить строку">✕</button></td></tr>`).join('')}</tbody></table></div>
+      <div class="acl-form-row"><button type="button" class="btn btn-ghost acl-mini" data-decor-add>＋ Исключение</button><button type="button" class="btn btn-primary acl-mini" data-decor-save>Сохранить</button><button type="button" class="btn btn-ghost acl-mini" data-acl-cancel>Отмена</button></div>
+    </div>`;
+  }
+  // какие МК из каталога сейчас считаются «с красками» — чтобы видеть результат правила сразу
+  function aclPaintPreviewHtml(paintStr, noStr){
+    const names = new Set();
+    try{ REFERENCE_DATA.cats.forEach(c=> c.groups.forEach(g=>{ if(g.injected) return; g.items.forEach(it=> it && it.name && names.add(it.name)); })); }catch(e){}
+    const pk = aclKeyList(paintStr !== undefined ? paintStr : aclPaintKeys()), nk = aclKeyList(noStr !== undefined ? noStr : aclNoPaintKeys());
+    const yes = [...names].filter(n=>{ const t = n.toLowerCase().replace(/ё/g,'е'); return pk.some(k=> t.includes(k)) && !nk.some(k=> t.includes(k)); }).sort((a,b)=> a.localeCompare(b,'ru'));
+    return `<details><summary style="cursor:pointer;">Из каталога «с красками» (серый фартук, без скатерти): ${yes.length} МК — показать</summary><div style="margin-top:3px;line-height:1.5;">${yes.map(escapeHtml).join(' · ') || '—'}</div><div style="margin-top:3px;">Все остальные МК каталога — скатерть и бежевый фартук.</div></details>`;
+  }
+
 
   // ---------- вид ----------
   function aclTaskForm(task, blockKey){
@@ -41323,6 +41480,11 @@
     </div>`;
   }
   function aclExtraHtml(t){
+    let base = aclExtraHtmlBase(t);
+    if(t && t.block !== 'event' && !t.kind && ACL_WINE_TASK_RE.test(String(t.text||''))){ try{ base = aclWineHtml(t.ds) + base; }catch(e){ console.warn('wine', e); } }
+    return base;
+  }
+  function aclExtraHtmlBase(t){
     if(t.kind === 'print') return `<div class="acl-form-row"><button class="btn btn-ghost acl-mini" data-acl-goview="print">🖨 Открыть «На печать»</button>${t.event ? `<span class="acl-sub">мероприятие ${escapeHtml(t.event.date.slice(8,10) + '.' + t.event.date.slice(5,7))}</span>` : ''}</div>`;
     if(t.kind === 'kpmonth' && t.leadId) return `<div class="acl-form-row"><button class="btn btn-ghost acl-mini" data-acl-openlead="${escapeHtml(t.leadId)}">📈 Открыть заявку</button><button class="btn btn-ghost acl-mini" data-acl-kpnm="1">📅 Все КП без месяца</button></div>`;
     if(t.kind === 'mchk') return `<div class="acl-form-row"><button class="btn btn-ghost acl-mini" data-acl-gomchk="${escapeHtml(t.ym)}">✅ Открыть оценку мастеров</button></div>`;
@@ -41353,9 +41515,25 @@
     }
     if(t.auto === 'masters-tomorrow'){
       const { tom, list } = aclMastersTomorrow(t.ds);
-      if(!list.length) return `<div class="acl-extra">На ${escapeHtml(aclDateText(tom))} мастер-классов нет — писать некому.</div>`;
-      return `<div class="acl-extra">${list.map((m,i)=> `<div class="acl-rem"><div><b>${escapeHtml(m.name)}</b>: ${m.evs.map(e=> escapeHtml(e.time + ' «' + (e.title||'МК') + '»')).join(', ')}</div>
-        <button class="btn btn-ghost acl-mini" data-acl-copy="${escapeHtml(aclReminderText(m, tom))}">📋 Скопировать текст</button></div>`).join('')}</div>`;
+      const f = state.aclForm || {};
+      const editing = aclCanEdit() && f.type === 'remscript';
+      const editor = editing ? `<div class="acl-form" style="margin:4px 0 8px;">
+          <div style="font-weight:600;margin-bottom:4px;">✎ Скрипт напоминания мастерам</div>
+          <textarea id="acl-rem-script" rows="4" style="width:100%;box-sizing:border-box;">${escapeHtml(aclRemScript())}</textarea>
+          <div class="acl-sub" style="margin:4px 0;">Подставляется само: ${ACL_REM_VARS.map(([k,d])=> `<code>${escapeHtml(k)}</code> — ${escapeHtml(d)}`).join(' · ')}</div>
+          ${list.length ? `<div class="acl-sub" style="margin-bottom:4px;">Пример для ${escapeHtml(list[0].name)}: <i id="acl-rem-preview">${escapeHtml(aclReminderText(list[0], tom))}</i></div>` : ''}
+          <div class="acl-form-row"><button type="button" class="btn btn-primary acl-mini" data-acl-rem-save>Сохранить скрипт</button>${aclTpl('admin').remScript ? `<button type="button" class="btn btn-ghost acl-mini" data-acl-rem-reset>Вернуть стандартный</button>` : ''}<button type="button" class="btn btn-ghost acl-mini" data-acl-cancel>Отмена</button></div>
+        </div>` : '';
+      const editBtn = aclCanEdit() && !editing ? `<button type="button" class="acl-mini-btn" data-acl-rem-edit style="margin-bottom:4px;">✎ Изменить скрипт</button>` : '';
+      if(!list.length) return `<div class="acl-extra">${editBtn}${editor}На ${escapeHtml(aclDateText(tom))} мастер-классов нет — писать некому.</div>`;
+      return `<div class="acl-extra">${editBtn}${editor}${list.map((m,i)=>{
+        const tg = staffTgLink(m.name); const ph = staffPhoneAny(m.name);
+        return `<div class="acl-rem"><div><b>${escapeHtml(m.name)}</b>: ${m.evs.map(e=> escapeHtml(e.time + ' «' + (e.title||'МК') + '»')).join(', ')}</div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:3px;">
+          <button class="btn btn-ghost acl-mini" data-acl-copy="${escapeHtml(aclReminderText(m, tom))}">📋 Скопировать текст</button>
+          ${tg ? `<a class="btn btn-primary acl-mini" href="${escapeHtml(tg.url)}" target="_blank" rel="noopener" style="text-decoration:none;" title="Сначала скопируйте текст, потом откройте диалог и вставьте">✈️ Диалог в Telegram${tg.byNick ? ' · ' + escapeHtml(tg.label) : ' (по номеру)'}</a>` : `<span class="acl-bad" style="font-size:12px;">нет ника и телефона</span> <span class="acl-sub">— добавьте в «Реестре сотрудников» (Настройки доступа)</span>`}
+          ${ph ? `<a class="acl-sub" href="tel:${escapeHtml(String(ph).replace(/[^\d+]/g,''))}" style="color:inherit;">📞 ${escapeHtml(staffPhoneFmt(ph))}</a>` : ''}
+        </div></div>`; }).join('')}</div>`;
     }
     if(t.auto === 'handover-write'){
       const n = aclNote(t.ds) || {};
@@ -41370,6 +41548,60 @@
       </div>`;
     }
     return '';
+  }
+  if(!window.__aclExtrasBound){
+    window.__aclExtrasBound = true;
+    document.addEventListener('click', async (ev)=>{
+      const el = ev.target && ev.target.closest ? ev.target.closest('[data-acl-rem-edit],[data-acl-rem-save],[data-acl-rem-reset],[data-acl-decor-edit],[data-decor-add],[data-decor-del],[data-decor-up],[data-decor-save]') : null;
+      if(!el || !aclCanEdit()) return;
+      ev.preventDefault();
+      if(el.hasAttribute('data-acl-rem-edit')){ state.aclForm = { type:'remscript' }; render(); return; }
+      if(el.hasAttribute('data-acl-decor-edit')){ state.aclForm = { type:'decor' }; render(); return; }
+      if(el.hasAttribute('data-acl-rem-save') || el.hasAttribute('data-acl-rem-reset')){
+        const ta = document.getElementById('acl-rem-script');
+        const v = el.hasAttribute('data-acl-rem-reset') ? '' : String(ta ? ta.value : '').trim();
+        if(el.hasAttribute('data-acl-rem-save') && !v){ showGapWarningBanner('Скрипт пустой — впишите текст или нажмите «Вернуть стандартный».'); return; }
+        aclSetTpl('admin', { remScript: v });
+        el.disabled = true;
+        try{ await saveAdminChecklistTpl('admin'); showToast('✓ Скрипт сохранён'); }catch(e){ el.disabled = false; showGapWarningBanner('Не удалось сохранить — проверьте интернет и попробуйте ещё раз.'); return; }
+        state.aclForm = null; render(); return;
+      }
+      const table = document.getElementById('acl-decor-table');
+      if(!table) return;
+      const tb = table.querySelector('tbody');
+      if(el.hasAttribute('data-decor-add')){
+        const tr = tb.querySelector('tr[data-decor-row]');
+        const nr = tr ? tr.cloneNode(true) : null; if(!nr) return;
+        nr.querySelectorAll('input').forEach(i=> i.value = ''); tb.appendChild(nr); const k = nr.querySelector('[data-d="key"]'); if(k) k.focus(); return;
+      }
+      if(el.hasAttribute('data-decor-del')){ const tr = el.closest('tr'); if(tr && tb.querySelectorAll('tr').length > 1) tr.remove(); else if(tr) tr.querySelectorAll('input').forEach(i=> i.value = ''); return; }
+      if(el.hasAttribute('data-decor-up')){ const tr = el.closest('tr'); if(tr && tr.previousElementSibling) tb.insertBefore(tr, tr.previousElementSibling); return; }
+      if(el.hasAttribute('data-decor-save')){
+        const rows = [...tb.querySelectorAll('tr[data-decor-row]')].map(tr=>{ const g = (k)=> String((tr.querySelector('[data-d="' + k + '"]')||{}).value || '').trim(); return { key: g('key'), cloth: g('cloth'), apron: g('apron'), note: g('note') }; })
+          .filter(r=> r.key && (r.cloth || r.apron || r.note));
+        const pkEl = document.getElementById('acl-paint-keys'), nkEl = document.getElementById('acl-nopaint-keys');
+        const patch = { decor: rows };
+        if(pkEl) patch.paintKeys = String(pkEl.value||'').trim();
+        if(nkEl) patch.noPaintKeys = String(nkEl.value||'').trim();
+        aclSetTpl('admin', patch);
+        el.disabled = true;
+        try{ await saveAdminChecklistTpl('admin'); showToast('✓ Скатерти и фартуки сохранены'); }catch(e){ el.disabled = false; showGapWarningBanner('Не удалось сохранить — проверьте интернет и попробуйте ещё раз.'); return; }
+        state.aclForm = null; render();
+      }
+    });
+    document.addEventListener('input', (ev)=>{
+      if(!ev.target || (ev.target.id !== 'acl-paint-keys' && ev.target.id !== 'acl-nopaint-keys')) return;
+      const pv = document.getElementById('acl-paint-preview'); if(!pv) return;
+      const wasOpen = !!(pv.querySelector('details') || {}).open;
+      pv.innerHTML = aclPaintPreviewHtml((document.getElementById('acl-paint-keys')||{}).value || '', (document.getElementById('acl-nopaint-keys')||{}).value || '');
+      if(wasOpen){ const d = pv.querySelector('details'); if(d) d.open = true; }
+    });
+    // живой пример скрипта
+    document.addEventListener('input', (ev)=>{
+      if(!ev.target || ev.target.id !== 'acl-rem-script') return;
+      const pv = document.getElementById('acl-rem-preview'); if(!pv) return;
+      try{ const { tom, list } = aclMastersTomorrow(state.aclDate || todayStr()); if(list.length) pv.textContent = aclReminderText(list[0], tom, ev.target.value || ACL_REM_DEFAULT); }catch(e){}
+    });
   }
   function aclRowHtml(t){
     const st = aclStatus(t); const edit = aclCanEdit(); const f = state.aclForm || {};
@@ -41432,8 +41664,9 @@
         const evs = aclDayEvents(ds);
         inner = evs.length ? evs.map(e=>{ const sp = getSpace(e.spaceId) || {}; const el = list.filter(t=> t.eventId === e.id); if(!el.length) return '';
           const d = el.filter(t=> t.done).length;
-          return `<div class="acl-ev"><div class="acl-ev-h">🕒 ${escapeHtml(e.time)} · ${escapeHtml(sp.name||'')} · «${escapeHtml(e.title||'МК')}»${aclHostsOf(e).length ? ' · ' + escapeHtml(aclHostsOf(e).join(', ')) : ''} <span class="acl-sub">${d}/${el.length}</span></div>${el.map(aclRowHtml).join('')}</div>`; }).join('')
+          return `<div class="acl-ev"><div class="acl-ev-h">🕒 ${escapeHtml(e.time)} · ${escapeHtml(sp.name||'')} · «${escapeHtml(e.title||'МК')}»${aclHostsOf(e).length ? ' · ' + escapeHtml(aclHostsOf(e).join(', ')) : ''} <span class="acl-sub">${d}/${el.length}</span></div>${aclDecorLine(e)}${el.map(aclRowHtml).join('')}</div>`; }).join('')
           : `<div class="acl-sub" style="padding:6px 0;">В этот день нет мастер-классов в Художественной, Мастерской и Лектории.</div>`;
+        if(aclCanEdit()) inner = (f.type === 'decor' ? aclDecorForm() : `<button type="button" class="acl-mini-btn" data-acl-decor-edit style="margin:2px 0 6px;">🧺 Скатерти и фартуки — правило и исключения</button>`) + inner;
       } else inner = list.sort((a,c)=> aclDueMin(a) - aclDueMin(c)).map(aclRowHtml).join('');
       const d = list.filter(t=> t.done).length;
       const delBtn = aclCanEdit() ? `<span style="margin-left:auto;display:flex;gap:4px;">
@@ -41680,6 +41913,26 @@
     const ck = C(name); const hit = Object.keys(ph).find(x=> C(x) === ck);
     return hit ? ph[hit] : '';
   }
+  // ✈️ Telegram сотрудника: ник хранится в реестре (staff-positions → tg: { имя в нижнем регистре: '@ник' }).
+  // Нет ника — ссылка на диалог по номеру телефона (https://t.me/+79…), Telegram откроет чат, если номер там зарегистрирован.
+  function staffContactKeys(name){ let ks = []; try{ ks = [...pkgNameKeys(name)]; }catch(e){} if(!ks.length) ks = [spKey(name)]; return ks.filter(Boolean); }
+  function staffTgNorm(v){
+    v = String(v||'').trim(); if(!v) return '';
+    const m = v.match(/(?:t\.me|telegram\.me)\/@?([A-Za-z0-9_]{4,})/i); if(m) return '@' + m[1];
+    const m2 = v.match(/^@?([A-Za-z0-9_]{4,})$/); return m2 ? '@' + m2[1] : null;
+  }
+  function staffTgOf(name){ const tg = staffPosData().tg || {}; for(const k of staffContactKeys(name)){ if(tg[k]) return tg[k]; } return ''; }
+  function staffPhoneAny(name){
+    let p = ''; try{ p = staffPhoneOf(name); }catch(e){} if(p) return p;
+    const ph = staffPosData().phones || {}; for(const k of staffContactKeys(name)){ if(ph[k]) return ph[k]; } return '';
+  }
+  function staffTgLink(name){
+    const nick = staffTgOf(name);
+    if(nick) return { url: 'https://t.me/' + nick.replace(/^@/,''), label: nick, byNick: true };
+    const d = String(staffPhoneAny(name)).replace(/\D/g,'');
+    const n = d.length === 11 ? '7' + d.slice(1) : (d.length === 10 ? '7' + d : '');
+    return n ? { url: 'https://t.me/+' + n, label: 'по номеру', byNick: false } : null;
+  }
   function staffPhoneFmt(p){
     const d = String(p||'').replace(/\D/g,'');
     if(d.length === 11 && /^[78]/.test(d)) return '+7 ' + d.slice(1,4) + ' ' + d.slice(4,7) + '-' + d.slice(7,9) + '-' + d.slice(9);
@@ -41706,6 +41959,18 @@
     return `<div class="acl-extra acl-redir">📞 Кому переадресовать — завтра (${escapeHtml(lbl)}) на смене: <b>${escapeHtml(r.name)}</b>
       ${r.phone ? ` · <a href="tel:${escapeHtml(r.phone.replace(/[^\d+]/g,''))}" style="font-weight:700;color:inherit;">${escapeHtml(r.phone)}</a> <button class="btn btn-ghost acl-mini" data-acl-copy="${escapeHtml(r.phone)}" data-copy-label="📋 Номер">📋 Номер</button>`
         : ` · <span class="acl-bad">номер не указан</span> <span class="acl-sub">(добавьте в реестре сотрудников, где пароли)</span>`}</div>`;
+  }
+  if(!window._staffTgHook){
+    window._staffTgHook = true;
+    document.addEventListener('change', async (e)=>{
+      const el = e.target; if(!el || !el.classList || !el.classList.contains('staff-tg-input')) return;
+      const d = staffPosData(); if(!d.tg || typeof d.tg !== 'object') d.tg = {};
+      const k = spKey(el.dataset.name); const v = staffTgNorm(el.value);
+      if(v === null){ showGapWarningBanner('Ник в Telegram — латиница, цифры и «_», от 4 символов (например @vasilena) или ссылка t.me/…'); return; }
+      if(v) d.tg[k] = v; else delete d.tg[k];
+      el.value = v || '';
+      try{ await saveStaffPositions(); showToast(v ? '✈️ Ник сохранён' : 'Ник удалён'); render(); }catch(err){ showGapWarningBanner('Не удалось сохранить ник — проверьте интернет и попробуйте ещё раз.'); }
+    });
   }
   // сохранение телефона из реестра сотрудников (поле рядом с паролем) — одним обработчиком на весь документ
   if(!window._staffPhoneHook){
@@ -42479,6 +42744,72 @@
     const busyMin = merged.reduce((s,p)=> s + p[1]-p[0], 0);
     return { s0, s1, span: Math.max(0, s1 - s0), busyMin, merged, inS, outS: evs.filter(x=> !x.inSlot), mk: inS.length, mkOut: evs.length - inS.length, guests: inS.reduce((s,x)=> s + (Number(x.e.guests)||0), 0) };
   }
+  // ===== 🕐 приход и уход мастера на смене =====
+  // 'master-attendance': { 'дата|слот|имя': { in:'ЧЧ:ММ', out:'ЧЧ:ММ', inBy, inAt, outBy, outAt, log:[{by, at, in, out}] } }
+  // Мастер сам отмечает «Пришла / Ушла» (на сегодня и вчера может поправить время), руководитель, старший админ
+  // и ассистент — правят время в любой день. Каждое изменение подписано: кто и когда.
+  function attOf(ds, slot, master){ return (state.masterAttendance||{})[mdtShiftKey(ds, slot, master)] || null; }
+  function attIsMe(master){ return state.currentRole === 'master' && !!msMyName() && mdtNorm(msMyName()) === mdtNorm(master); }
+  function attCanEdit(ds, master){
+    if(roleCanEditMasterShifts(state.currentRole)) return true;
+    if(!attIsMe(master)) return false;
+    const t = todayStr(); return ds === t || ds === addDaysIso(t, -1);
+  }
+  function attNowHM(){ const d = new Date(); return pad(d.getHours()) + ':' + pad(d.getMinutes()); }
+  function attInfo(ds, slot, master){
+    const r = attOf(ds, slot, master); const [a, b] = String(slot||'').split('-'); const s0 = mdtMin(a), s1 = mdtMin(b);
+    const i = r && r.in ? mdtMin(r.in) : null, o = r && r.out ? mdtMin(r.out) : null;
+    return { r, s0, s1, i, o, late: (i !== null && s0 !== null) ? i - s0 : null, early: (o !== null && s1 !== null) ? s1 - o : null, worked: (i !== null && o !== null && o > i) ? o - i : null };
+  }
+  async function attSave(ds, slot, master, patch){
+    const key = mdtShiftKey(ds, slot, master);
+    let cur = {};
+    try{ const r = await window.storage.get('master-attendance', true); cur = r ? JSON.parse(r.value) : {}; }catch(e){ cur = { ...(state.masterAttendance||{}) }; }
+    const prev = cur[key] || {}; const by = mdtMe(); const at = new Date().toISOString();
+    const next = { ...prev, ds, slot, master };
+    if('in' in patch){ next.in = patch.in || ''; next.inBy = by; next.inAt = at; }
+    if('out' in patch){ next.out = patch.out || ''; next.outBy = by; next.outAt = at; }
+    next.log = [...(prev.log||[]).slice(-20), { by, at, ...patch }];
+    if(!next.in && !next.out) delete cur[key]; else cur[key] = next;
+    const ok = await storageSetWithRetry('master-attendance', JSON.stringify(cur));
+    if(!ok) throw new Error('save failed');
+    state.masterAttendance = cur;
+    try{ recordAction('Мастер: приход/уход', `${master} · ${lgDateDots(ds)} ${slotLabel(slot)} · ${'in' in patch ? 'пришёл ' + (patch.in || '—') : ''}${'out' in patch ? ' ушёл ' + (patch.out || '—') : ''}`, { cat:'masters', silent:true }); }catch(e){}
+  }
+  // короткая отметка у имени в графике: 🕐 12:05–17:00 (красным — опоздание больше 5 минут)
+  function attBadgeHtml(ds, slot, master){
+    const A = attInfo(ds, slot, master); const today = todayStr();
+    if(!A.r){ return ds < today ? `<span title="Приход и уход не отмечены" style="color:var(--danger);">🕐 нет отметки</span>` : ''; }
+    const late = A.late !== null && A.late > 5, early = A.early !== null && A.early > 5;
+    const tip = [A.r.in ? 'пришёл(ла) ' + A.r.in + (A.late > 0 ? ', опоздание ' + mdtDur(A.late) : '') : 'приход не отмечен', A.r.out ? 'ушёл(ла) ' + A.r.out + (A.early > 0 ? ', раньше на ' + mdtDur(A.early) : '') : 'уход не отмечен'].join(' · ');
+    return `<span title="${escapeHtml(tip)}" style="${late || early ? 'color:var(--danger);font-weight:600;' : ''}">🕐 ${escapeHtml(A.r.in || '—')}–${escapeHtml(A.r.out || '…')}</span>`;
+  }
+  // блок в «Дне мастера»
+  function attBlockHtml(ds, slot, master){
+    const A = attInfo(ds, slot, master); const r = A.r || {}; const today = todayStr();
+    const canEd = attCanEdit(ds, master); const me = attIsMe(master); const boss = roleCanEditMasterShifts(state.currentRole);
+    const when = (iso)=> iso ? new Date(iso).toLocaleString('ru-RU', { day:'2-digit', month:'2-digit', hour:'2-digit', minute:'2-digit' }) : '';
+    const line = (lbl, v, by, at, extra)=> `<div style="display:flex;gap:6px;align-items:baseline;flex-wrap:wrap;"><span style="min-width:64px;color:var(--ink-soft);">${lbl}</span><b style="font-size:15px;">${v ? escapeHtml(v) : '—'}</b>${extra || ''}${by ? `<span style="font-size:11px;color:var(--ink-soft);">· отметил(а) ${escapeHtml(by)}${at ? ' ' + escapeHtml(when(at)) : ''}</span>` : ''}</div>`;
+    const lateTxt = A.late !== null && A.late > 0 ? `<span style="color:${A.late > 5 ? 'var(--danger)' : 'var(--ink-soft)'};font-size:12px;">опоздание ${mdtDur(A.late)}</span>` : (A.late !== null && A.late < 0 ? `<span style="color:var(--ink-soft);font-size:12px;">раньше на ${mdtDur(-A.late)}</span>` : '');
+    const earlyTxt = A.early !== null && A.early > 0 ? `<span style="color:${A.early > 5 ? 'var(--danger)' : 'var(--ink-soft)'};font-size:12px;">ушёл(ла) раньше на ${mdtDur(A.early)}</span>` : (A.early !== null && A.early < 0 ? `<span style="color:var(--ink-soft);font-size:12px;">задержался(ась) на ${mdtDur(-A.early)}</span>` : '');
+    const quick = me && ds === today ? `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
+        ${!r.in ? `<button type="button" class="btn btn-primary" data-att-now="in" style="font-size:14px;padding:8px 16px;">✅ Я пришла — ${attNowHM()}</button>` : ''}
+        ${r.in && !r.out ? `<button type="button" class="btn btn-primary" data-att-now="out" style="font-size:14px;padding:8px 16px;">👋 Я ушла — ${attNowHM()}</button>` : ''}
+      </div>` : '';
+    const edit = canEd ? `<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin-top:8px;font-size:12.5px;">
+        <label>пришёл(ла)<br><input type="time" id="att-in" value="${escapeHtml(r.in||'')}" step="60" style="width:104px;"></label>
+        <label>ушёл(ла)<br><input type="time" id="att-out" value="${escapeHtml(r.out||'')}" step="60" style="width:104px;"></label>
+        <button type="button" class="btn btn-ghost" id="att-save">Сохранить время</button>
+        ${!boss ? `<span style="font-size:11px;color:var(--ink-soft);flex-basis:100%;">Поправить время можно сегодня и завтра утром — каждое изменение видно руководителю.</span>` : ''}
+      </div>` : (!A.r ? `<div style="font-size:12px;color:var(--ink-soft);margin-top:4px;">${ds > today ? 'Смена ещё впереди.' : 'Мастер не отметил приход и уход.'}</div>` : '');
+    const log = boss && Array.isArray(r.log) && r.log.length ? `<details style="margin-top:6px;font-size:11.5px;color:var(--ink-soft);"><summary style="cursor:pointer;">История отметок (${r.log.length})</summary>${r.log.slice().reverse().map(x=> `<div>${escapeHtml(when(x.at))} · ${escapeHtml(x.by||'—')}: ${'in' in x ? 'приход ' + escapeHtml(x.in || 'стёрт') : ''}${'in' in x && 'out' in x ? ', ' : ''}${'out' in x ? 'уход ' + escapeHtml(x.out || 'стёрт') : ''}</div>`).join('')}</details>` : '';
+    return `<div class="att-box" style="margin:8px 16px 0;padding:10px 12px;border:1px solid var(--line-strong);border-radius:12px;background:#FBF8F1;font-size:13px;">
+      <div style="font-weight:700;margin-bottom:4px;">🕐 Приход и уход <span style="font-weight:400;color:var(--ink-soft);font-size:12px;">· по графику ${escapeHtml(slotLabelFull(slot))}${A.worked !== null ? ' · на смене ' + mdtDur(A.worked) : ''}</span></div>
+      ${line('Пришёл(ла)', r.in, r.inBy, r.inAt, lateTxt)}
+      ${line('Ушёл(ла)', r.out, r.outBy, r.outAt, earlyTxt)}
+      ${quick}${edit}${log}
+    </div>`;
+  }
   function mdtBadgeHtml(ds, slot, master){
     if(!mdtCanView()) return '';
     const ev = mdtEvents(ds, slot, master).filter(x=> x.inSlot).length;
@@ -42486,6 +42817,7 @@
     const parts = [];
     if(ev) parts.push(`<span title="Мастер-классов в слоте">🎨${ev}</span>`);
     if(ts.length) parts.push(`<span title="Задачи: выполнено / всего" style="${late ? 'color:var(--danger);' : ''}">📋${done}/${ts.length}</span>`);
+    { const ab = attBadgeHtml(ds, slot, master); if(ab) parts.push(ab); }
     return parts.length ? `<span class="mday-badge">${parts.join(' ')}</span>` : '';
   }
   // ---- 🔔 уведомления (сервер шлёт конкретному человеку; если сервер ещё старый — просто тишина) ----
@@ -42497,12 +42829,15 @@
   function renderMasterShiftAnalytics(){
     const c = state.cursor; const ym = c.getFullYear() + '-' + pad(c.getMonth()+1); const today = todayStr();
     const per = {};
-    const row = (n)=> per[mdtNorm(n)] = per[mdtNorm(n)] || { name:n, shifts:0, span:0, busy:0, mk:0, mkOut:0, guests:0, tasks:0, done:0, onTime:0, late:0, overdue:0, notDone:0, open:0, moved:0, plannedMin:0, repNeed:0, repDone:0, photos:0, byRole:{} };
+    const row = (n)=> per[mdtNorm(n)] = per[mdtNorm(n)] || { name:n, lateN:0, lateMin:0, earlyN:0, noMark:0, worked:0, shifts:0, span:0, busy:0, mk:0, mkOut:0, guests:0, tasks:0, done:0, onTime:0, late:0, overdue:0, notDone:0, open:0, moved:0, plannedMin:0, repNeed:0, repDone:0, photos:0, byRole:{} };
     const overdueList = [], notDoneList = [];
     Object.keys(state.masterShifts||{}).filter(ds=> ds.startsWith(ym)).sort().forEach(ds=>{
       const m = masterShiftMap(ds);
       Object.keys(m).forEach(sl=> m[sl].forEach(n=>{
         const r = row(n); r.shifts++; const st = mdtShiftStats(ds, sl, n);
+        if(ds <= today){ const A = attInfo(ds, sl, n);
+          if(!A.r || !A.r.in){ if(ds < today) r.noMark++; }
+          else { if(A.late !== null && A.late > 5){ r.lateN++; r.lateMin += A.late; } if(A.early !== null && A.early > 5) r.earlyN++; if(A.worked) r.worked += A.worked; } }
         r.span += st.span; r.busy += st.busyMin; r.mk += st.mk; r.mkOut += st.mkOut; r.guests += st.guests;
         mdtAllTasks(ds, sl, n).forEach(t=>{
           if(t.authorRole === 'auto'){ if(t.kind === 'report'){ r.repNeed++; if(t.done) r.repDone++; } return; } // авто считаем отдельно: отчёты
@@ -42527,14 +42862,15 @@
         <td>${r.tasks}</td><td class="${cls(donePct, 90, 70)}">${r.done}${donePct === null ? '' : `<div class="sub">${donePct}%</div>`}</td>
         <td class="${cls(onTimePct, 90, 70)}">${r.onTime}${onTimePct === null ? '' : `<div class="sub">${onTimePct}% в срок</div>`}</td>
         <td class="${r.overdue ? 'bad' : ''}">${r.overdue || '—'}</td><td>${r.notDone || '—'}</td><td>${r.open || '—'}</td>
-        <td class="${cls(rep, 95, 80)}">${r.repNeed ? r.repDone + '/' + r.repNeed : '—'}</td><td>${r.photos || '—'}</td><td>${r.moved || '—'}</td></tr>`; };
+        <td class="${cls(rep, 95, 80)}">${r.repNeed ? r.repDone + '/' + r.repNeed : '—'}</td><td>${r.photos || '—'}</td><td>${r.moved || '—'}</td>
+        <td class="${r.lateN ? 'bad' : ''}">${r.lateN ? r.lateN + `<div class="sub">${mdtDur(r.lateMin)}</div>` : '—'}</td><td class="${r.earlyN ? 'bad' : ''}">${r.earlyN || '—'}</td><td class="${r.noMark ? 'bad' : ''}">${r.noMark || '—'}</td><td>${r.worked ? h(r.worked) : '—'}</td></tr>`; };
     const roleMix = Object.keys({ ...MDT_ROLES, tpl:1 }).map(k=> ({ k, n: rows.reduce((s,r)=> s + (r.byRole[k]||0), 0) })).filter(x=> x.n);
     const lbl = (k)=> (MDT_ROLES[k] || MDT_SYS[k] || {});
     const link = (t)=> `<a href="#" class="mday-open" data-mday="${escapeHtml(t.ds + '|' + t.slot + '|' + t.master)}">${escapeHtml(lgDateDots(t.ds).slice(0,5))} · ${escapeHtml(t.master)}</a>`;
     return `<div class="analytics-section" style="margin-top:4px;">
       <h4 style="margin-top:0;">📊 Аналитика смен мастеров · ${MONTHS[c.getMonth()]} ${c.getFullYear()}</h4>
-      <div style="font-size:12px;color:var(--ink-soft);line-height:1.5;margin-bottom:10px;">Смены — слоты в графике мастеров. «Занятость» — доля слота под мастер-классами (и с учётом длительности задач). «В срок» — отмечено до указанного времени (или до конца слота), с запасом 15 минут. «Просрочено» — смена прошла, задача не отмечена. «Не сделано» — мастер отметил с причиной. «Отчёты» — сданы ли отчёты по МК смены. Задачи включают шаблон смены; автозадачи (кроме отчётов) в счёт не идут.</div>
-      ${rows.length ? `<div style="overflow-x:auto;"><table class="ms-table msa-t"><tr><th style="text-align:left;">Мастер</th><th>Смен</th><th>Часов</th><th>МК в слотах</th><th>Гостей</th><th>Занятость</th><th>Задач</th><th>Выполнено</th><th>В срок</th><th>Просрочено</th><th>Не сделано</th><th>В работе</th><th>Отчёты по МК</th><th>Фото</th><th>Перенесено</th></tr>
+      <div style="font-size:12px;color:var(--ink-soft);line-height:1.5;margin-bottom:10px;">Смены — слоты в графике мастеров. «Занятость» — доля слота под мастер-классами (и с учётом длительности задач). «В срок» — отмечено до указанного времени (или до конца слота), с запасом 15 минут. «Просрочено» — смена прошла, задача не отмечена. «Не сделано» — мастер отметил с причиной. «Отчёты» — сданы ли отчёты по МК смены. «Опоздания» и «Ушёл раньше» — больше 5 минут от времени слота по отметкам «Пришла / Ушла»; «Без отметки» — прошедшие смены без отметки прихода. Задачи включают шаблон смены; автозадачи (кроме отчётов) в счёт не идут.</div>
+      ${rows.length ? `<div style="overflow-x:auto;"><table class="ms-table msa-t"><tr><th style="text-align:left;">Мастер</th><th>Смен</th><th>Часов</th><th>МК в слотах</th><th>Гостей</th><th>Занятость</th><th>Задач</th><th>Выполнено</th><th>В срок</th><th>Просрочено</th><th>Не сделано</th><th>В работе</th><th>Отчёты по МК</th><th>Фото</th><th>Перенесено</th><th>Опоздания</th><th>Ушёл раньше</th><th>Без отметки</th><th>Факт часов</th></tr>
         ${rows.map(r=> tr(r)).join('')}${rows.length > 1 ? tr(T, true) : ''}</table></div>` : '<div class="host-empty">В этом месяце смен и задач нет.</div>'}
       ${roleMix.length ? `<div style="font-size:12.5px;margin-top:10px;">Откуда задачи: ${roleMix.map(x=> `${lbl(x.k).icon||''} ${escapeHtml(lbl(x.k).label||x.k)} — ${x.n}`).join(' · ')}</div>` : ''}
       ${overdueList.length ? `<div style="margin-top:12px;"><b style="font-size:13px;color:#B4532A;">⚠ Просроченные задачи (${overdueList.length})</b>
@@ -42668,6 +43004,7 @@
         </div>
         ${tasks.length ? `<div class="mday-prog"><i style="width:${Math.round(done / tasks.length * 100)}%;"></i></div>` : ''}
         ${overload ? `<div class="mday-over">⚠ Задач на ${mdtDur(allMins)}, а свободного от МК времени — ${mdtDur(freeMin)}. Перенесите часть задач или снимите лишнее.</div>` : ''}
+        ${attBlockHtml(ds, slot, master)}
         <div class="mday-body">
           <div class="mday-tl-wrap">
             <div class="mday-cap">Шкала слота</div>
@@ -42699,6 +43036,24 @@
       </div>`;
       const byId = (id)=> tasks.find(t=> t.id === id);
       wrap.querySelectorAll('[data-x]').forEach(x=> x.onclick = close);
+      // 🕐 приход / уход
+      wrap.querySelectorAll('[data-att-now]').forEach(b=> b.onclick = async ()=>{
+        b.disabled = true; const k = b.dataset.attNow;
+        try{ await attSave(ui.ds, ui.slot, master, { [k]: attNowHM() }); showToast(k === 'in' ? '✅ Приход отмечен' : '👋 Уход отмечен');
+          if(k === 'in'){ const A = attInfo(ui.ds, ui.slot, master); if(A.late !== null && A.late > 5) mdtPush('🕐 Опоздание мастера', `${master}: пришёл(ла) в ${A.r.in}, слот с ${slotStart(ui.slot)} — опоздание ${mdtDur(A.late)}`, [], ['owner','admin']); } }
+        catch(e){ b.disabled = false; showToast('Не удалось сохранить — проверьте интернет', 'error'); return; }
+        draw();
+      });
+      { const sv = wrap.querySelector('#att-save'); if(sv) sv.onclick = async ()=>{
+        const vi = (wrap.querySelector('#att-in')||{}).value || '', vo = (wrap.querySelector('#att-out')||{}).value || '';
+        const cur = attOf(ui.ds, ui.slot, master) || {};
+        const patch = {}; if(vi !== (cur.in||'')) patch.in = vi; if(vo !== (cur.out||'')) patch.out = vo;
+        if(!Object.keys(patch).length){ showToast('Время не изменилось'); return; }
+        if(vi && vo && mdtMin(vo) <= mdtMin(vi)){ showToast('Уход должен быть позже прихода', 'error'); return; }
+        sv.disabled = true;
+        try{ await attSave(ui.ds, ui.slot, master, patch); showToast('🕐 Время сохранено'); }catch(e){ sv.disabled = false; showToast('Не удалось сохранить — проверьте интернет', 'error'); return; }
+        draw();
+      }; }
       wrap.querySelectorAll('[data-go]').forEach(x=> x.onclick = ()=>{ const t = x.dataset.go === 'prev' ? prev : next; if(!t) return; ui.ds = t.ds; ui.slot = t.slot; ui.time = ''; ui.open = ''; draw(); });
       wrap.querySelectorAll('[data-eid]').forEach(x=> x.onclick = (ev)=>{ ev.preventDefault(); const e = (state.events||[]).find(y=> y.id === x.dataset.eid); if(!e) return; wrap.remove(); requireUnlock(()=>{ state.modal = {type:'event', event:{...e}, isNew:false, keepAll:true}; render(); }); });
       const tb = wrap.querySelector('#mday-tpl'); if(tb) tb.onclick = ()=>{ wrap.remove(); openShiftTemplateEditor(); };
@@ -42789,7 +43144,7 @@
   function renderMastersScheduleViewFull(){
     if(state.msTab === 'stats' && !mdtCanSeeAnalytics()) state.msTab = 'grid';
     const c = state.cursor;
-    const f = state.msFilter || 'weekend';
+    const f = state.msFilter || 'all';
     const canEd = roleCanEditMasterShifts(state.currentRole);
     const me = String(msMyName()||'').trim().toLowerCase();
     const DOW_SHORT = ['Вс','Пн','Вт','Ср','Чт','Пт','Сб'];
@@ -42815,6 +43170,12 @@
         ${mdtCanEditTpl() ? `${canEd || smCanSelfPick() ? '' : '<span style="flex:1;"></span>'}<button class="btn btn-ghost" id="ms-tpl">🔁 Шаблон смены</button>` : ''}
       </div>
       ${state.msTab === 'stats' && mdtCanSeeAnalytics() ? renderMasterShiftAnalytics() + '<!--ms-stats-end-->' : ''}
+      ${me && state.currentRole === 'master' ? (()=>{ const tm = mine.filter(x=> x.ds === today); if(!tm.length) return '';
+        return `<div style="background:#EEF3E2;border:1px solid #B9C79A;border-radius:10px;padding:10px 12px;margin-bottom:10px;font-size:13.5px;">${tm.map(x=>{ const A = attInfo(x.ds, x.k, msMyName()); const r = A.r || {};
+          return `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:2px 0;"><b>Сегодня смена ${escapeHtml(slotLabelFull(x.k))}</b>
+            <span style="color:var(--ink-soft);">${r.in ? 'пришла ' + escapeHtml(r.in) : 'приход не отмечен'}${r.out ? ' · ушла ' + escapeHtml(r.out) : ''}</span>
+            ${!r.in ? `<button type="button" class="btn btn-primary" data-att-q="${escapeHtml(x.ds + '|' + x.k + '|in')}">✅ Я пришла</button>` : (!r.out ? `<button type="button" class="btn btn-primary" data-att-q="${escapeHtml(x.ds + '|' + x.k + '|out')}">👋 Я ушла</button>` : '<span>✓</span>')}
+            <a href="#" class="mday-open" data-mday="${escapeHtml(x.ds + '|' + x.k + '|' + msMyName())}" style="font-size:12px;">поправить время</a></div>`; }).join('')}</div>`; })() : ''}
       ${me ? `<div style="background:#FFF8DC;border:1px solid #E9D98A;border-radius:10px;padding:8px 12px;margin-bottom:10px;font-size:13px;">
         <b>Мои смены в этом месяце (${mine.length}):</b> ${mine.length ? mine.map(x=> `<a href="#" class="mday-open" data-mday="${escapeHtml(x.ds + '|' + x.k + '|' + msMyName())}">${parseDate(x.ds).getDate()} ${DOW_SHORT[parseDate(x.ds).getDay()].toLowerCase()} ${slotLabel(x.k)}</a>${mdtBadgeHtml(x.ds, x.k, msMyName())}`).join(' · ') : 'пока нет'}
       </div>` : ''}
@@ -42836,6 +43197,19 @@
       ${mdtCanView() ? `<div style="margin-top:6px;font-size:11.5px;color:var(--ink-soft);">Нажмите на имя мастера — откроется его день: мастер-классы на шкале слота и чек-лист задач (🎨 — МК в слоте, 📋 — задачи выполнено/всего).</div>` : ''}
       ${canEd ? `<div style="margin-top:6px;font-size:11.5px;color:var(--ink-soft);">Нажмите на день, чтобы изменить. Время слотов (например, 12–17 и 17–22) меняется кнопкой «⚙ Время слотов».</div>` : ''}
     `;
+  }
+  if(!window.__attQuickBound){
+    window.__attQuickBound = true;
+    document.addEventListener('click', async (ev)=>{
+      const b = ev.target && ev.target.closest ? ev.target.closest('[data-att-q]') : null; if(!b) return;
+      ev.preventDefault(); const [ds, slot, k] = b.dataset.attQ.split('|'); const me = msMyName();
+      if(!attIsMe(me) || ds !== todayStr()) return;
+      b.disabled = true;
+      try{ await attSave(ds, slot, me, { [k]: attNowHM() }); showToast(k === 'in' ? '✅ Приход отмечен' : '👋 Уход отмечен');
+        if(k === 'in'){ const A = attInfo(ds, slot, me); if(A.late !== null && A.late > 5) mdtPush('🕐 Опоздание мастера', `${me}: пришёл(ла) в ${A.r.in}, слот с ${slotStart(slot)} — опоздание ${mdtDur(A.late)}`, [], ['owner','admin']); } }
+      catch(e){ b.disabled = false; showToast('Не удалось сохранить — проверьте интернет', 'error'); return; }
+      render();
+    });
   }
   function attachMastersScheduleEvents(){
     document.querySelectorAll('[data-msf]').forEach(b=> b.onclick = ()=>{ state.msFilter = b.dataset.msf; render(); });
@@ -45568,14 +45942,13 @@
               && !(guestListArr.length === 1 && paymentsArr.some(p=> Number(p.amount) > 0 && p.type !== 'refund' && !p.refundRef))
               && !(state.modal.event && guestPaidInBook(state.modal.event.id, g)))
             ? `<div style="font-size:11.5px;color:var(--status-red);font-weight:700;background:#FBEAE6;border-radius:6px;padding:3px 7px;margin-bottom:6px;">💸 Нет оплаты — ни в журнале мероприятия, ни в «Книге»</div>` : ''}
-          <div style="display:flex;gap:8px;align-items:center;">
+          <div style="display:flex;gap:8px;align-items:flex-end;">
             <input type="text" class="guest-name" data-gid="${g.id}" value="${escapeHtml(g.name||'')}" placeholder="Имя гостя" style="flex:1;min-width:0;border:1px solid ${g.name&&g.name.trim()?'var(--line-strong)':'var(--status-red)'};border-radius:var(--radius);padding:6px 8px;font-family:var(--font-body);font-size:12.5px;">
-            <input type="number" class="guest-seats" data-gid="${g.id}" value="${g.seats||1}" min="1" step="1" title="Количество мест, за которые платит этот гость" style="width:52px;flex-shrink:0;border:1px solid var(--line-strong);border-radius:var(--radius);padding:6px 8px;font-family:var(--font-body);font-size:12.5px;">
-            <input type="number" class="guest-items" data-gid="${g.id}" value="${(g.items!==undefined&&g.items!==null)?g.items:(Number(g.seats)>0?Math.round(Number(g.seats)):1)}" min="0" step="1" title="Сколько изделий сделал этот гость" style="width:52px;flex-shrink:0;display:${showItemsPerGuest?'block':'none'};border:1px solid var(--line-strong);border-radius:var(--radius);padding:6px 8px;font-family:var(--font-body);font-size:12.5px;">
+            <label style="display:flex;flex-direction:column;flex-shrink:0;margin:0;"><span style="display:block;font-size:10px;line-height:1.1;color:var(--ink-soft);text-align:center;margin-bottom:2px;">гостей</span><input type="number" class="guest-seats" data-gid="${g.id}" value="${g.seats||1}" min="1" step="1" title="Количество мест, за которые платит этот гость" style="width:52px;flex-shrink:0;border:1px solid var(--line-strong);border-radius:var(--radius);padding:6px 8px;font-family:var(--font-body);font-size:12.5px;"></label>
+            <label class="guest-items-wrap" style="display:${showItemsPerGuest?'flex':'none'};flex-direction:column;flex-shrink:0;margin:0;"><span style="display:block;font-size:10px;line-height:1.1;color:var(--ink-soft);text-align:center;margin-bottom:2px;">изделий</span><input type="number" class="guest-items" data-gid="${g.id}" value="${(g.items!==undefined&&g.items!==null)?g.items:(Number(g.seats)>0?Math.round(Number(g.seats)):1)}" min="0" step="1" title="Сколько изделий сделал этот гость" style="width:52px;flex-shrink:0;border:1px solid var(--line-strong);border-radius:var(--radius);padding:6px 8px;font-family:var(--font-body);font-size:12.5px;"></label>
             ${(canTransferGuests() && !g.refunded && !state.modal.isNew) ? `<button type="button" class="guest-move" data-gid="${g.id}" title="Перенести на другое мероприятие" style="background:none;border:1px solid var(--line-strong);border-radius:8px;cursor:pointer;font-size:13px;padding:3px 8px;flex-shrink:0;">↪</button>` : ''}
             <button type="button" class="guest-remove" data-gid="${g.id}" title="Удалить гостя" style="background:none;border:none;color:var(--danger);cursor:pointer;font-size:16px;line-height:1;flex-shrink:0;">✕</button>
           </div>
-          ${showItemsPerGuest ? `<div style="font-size:10px;color:var(--ink-soft);margin-top:2px;">место(а) · изделий</div>` : ''}
           ${showTuftShape ? `<div style="display:flex;gap:6px;align-items:center;margin-top:6px;flex-wrap:wrap;">
             <span style="font-size:11px;color:var(--ink-soft);font-family:var(--font-mono);">Коврик:</span>
             ${TUFT_SHAPES.map(([v,lbl])=>`<button type="button" class="guest-tuft-btn" data-gid="${g.id}" data-val="${v}" style="cursor:pointer;padding:4px 12px;border-radius:14px;font-size:12.5px;border:1px solid ${g.tuftShape===v?'var(--accent)':'var(--line-strong)'};background:${g.tuftShape===v?'var(--accent)':'var(--white)'};color:${g.tuftShape===v?'#fff':'var(--ink)'};">${lbl}</button>`).join('')}
