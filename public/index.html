@@ -3012,6 +3012,221 @@
     ctx.textAlign = 'center';
     ctx.fillText('Дата приобретения: ' + (opts.dateLabel||''), W/2, cardY+cardH + H*0.032);
   }
+
+  // ===================== 🎨 ДИЗАЙНЫ СЕРТИФИКАТОВ (свои JPG) =====================
+  // 'gift-cert-designs' → { list: [{ id, name, mode:'full'|'bg', isDefault, hidden, w, h, layout }] }
+  // картинка каждого дизайна — отдельным ключом 'gift-cert-design-img:<id>' (dataURL JPG), грузится по требованию.
+  // mode 'full' — картинка = весь сертификат, поверх пишутся только текст, номер, дата и QR в заданных местах.
+  // mode 'bg'   — картинка = фон вместо живописной текстуры, белая карточка и все надписи как в стандартном.
+  const GC_FONTS = { xb: GIFT_CERT_FONT_FAMILY_XB, light: GIFT_CERT_FONT_FAMILY_LIGHT, body: GIFT_CERT_FONT_FAMILY_BODY, bodysb: GIFT_CERT_FONT_FAMILY_BODY_SB };
+  const GC_FONT_LABELS = [['xb','Unbounded жирный'],['light','Unbounded тонкий'],['bodysb','Manrope полужирный'],['body','Manrope тонкий']];
+  const GC_FIELDS = [['text','Основной текст'],['number','Номер'],['date','Дата приобретения'],['qr','QR-код']];
+  function gcDefaultLayout(){
+    return {
+      text:   { show:true, x:50, y:45, w:72, size:4.2, color:'#171512', font:'xb', align:'center', lines:4 },
+      number: { show:true, x:92, y:5,  size:2.6, color:'#4A4A46', font:'body', align:'right', prefix:'' },
+      date:   { show:true, x:50, y:95, size:1.9, color:'#4A4A46', font:'body', align:'center', prefix:'Дата приобретения: ' },
+      qr:     { show:false, x:50, y:80, size:18 },
+    };
+  }
+  function gcCanManageDesigns(){ return state.currentRole === 'owner' || state.currentRole === 'marketer'; }
+  function gcDesigns(){ const d = state.certDesigns; return (d && Array.isArray(d.list)) ? d.list : []; }
+  function gcDesignById(id){ return gcDesigns().find(x=> x.id === id) || null; }
+  function gcDefaultDesignId(){ const d = gcDesigns().find(x=> x.isDefault && !x.hidden); return d ? d.id : ''; }
+  async function gcSaveDesigns(){ const ok = await storageSetWithRetry('gift-cert-designs', JSON.stringify({ list: gcDesigns() })); if(!ok) throw new Error('save failed'); }
+  const _gcImgCache = {};
+  function gcLoadDesignImg(id){
+    if(!id) return Promise.resolve(null);
+    if(_gcImgCache[id]) return Promise.resolve(_gcImgCache[id]);
+    return loadAttachedPhoto('gift-cert-design-img:' + id).then(url=> new Promise((resolve)=>{
+      if(!url){ resolve(null); return; }
+      const img = new Image(); img.onload = ()=>{ _gcImgCache[id] = img; resolve(img); }; img.onerror = ()=> resolve(null); img.src = url;
+    }));
+  }
+  // загрузка JPG: держим исходные пропорции, длинная сторона до 2000 px (печать и мессенджеры — с запасом)
+  function gcReadImageFile(file){
+    return new Promise((resolve, reject)=>{
+      const fr = new FileReader();
+      fr.onload = ()=>{ const img = new Image(); img.onload = ()=>{
+        const k = Math.min(1, 2000 / Math.max(img.width, img.height));
+        const w = Math.round(img.width * k), h = Math.round(img.height * k);
+        const c = document.createElement('canvas'); c.width = w; c.height = h; c.getContext('2d').drawImage(img, 0, 0, w, h);
+        resolve({ dataUrl: c.toDataURL('image/jpeg', 0.9), w, h });
+      }; img.onerror = reject; img.src = fr.result; };
+      fr.onerror = reject; fr.readAsDataURL(file);
+    });
+  }
+  // размер холста под дизайн: стандарт и «фон» — 1080×1536, «готовый макет» — по пропорциям картинки
+  function gcCanvasSize(design){
+    if(design && design.mode === 'full' && design.w && design.h) return { w: 1080, h: Math.round(1080 * design.h / design.w) };
+    return { w: 1080, h: 1536 };
+  }
+  function gcWrap(ctx, text, maxW){
+    const out = [];
+    String(text||'').split('\n').forEach(line=>{
+      const words = line.split(/\s+/).filter(Boolean); let cur = '';
+      if(!words.length){ out.push(''); return; }
+      words.forEach(w=>{ const t = cur ? cur + ' ' + w : w; if(!cur || ctx.measureText(t).width <= maxW) cur = t; else { out.push(cur); cur = w; } });
+      out.push(cur);
+    });
+    return out;
+  }
+  // нарисовать сертификат выбранным дизайном (design = null → стандартный)
+  function drawGiftCertificateDesigned(canvas, opts, design, img){
+    if(!design || !img){ drawGiftCertificate(canvas, opts); return; }
+    if(design.mode !== 'full'){ drawGiftCertificate(canvas, { ...opts, bgImg: img }); return; }
+    const W = canvas.width, H = canvas.height, ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, W, H); ctx.drawImage(img, 0, 0, W, H);
+    const L = { ...gcDefaultLayout(), ...(design.layout||{}) };
+    const fontOf = (f, px)=> 'normal ' + Math.round(px) + 'px "' + (GC_FONTS[f.font] || GIFT_CERT_FONT_FAMILY_XB) + '", Arial, sans-serif';
+    const put = (f, str)=>{
+      if(!f || !f.show || !str) return;
+      ctx.textAlign = f.align || 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = f.color || '#171512';
+      ctx.font = fontOf(f, H * (Number(f.size)||2) / 100);
+      ctx.fillText(str, W * f.x / 100, H * f.y / 100);
+    };
+    // основной текст: перенос по ширине, при необходимости уменьшаем шрифт; блок центрируется по Y
+    const T = L.text;
+    if(T && T.show && opts.text){
+      const maxW = W * (Number(T.w)||70) / 100, maxLines = Number(T.lines) || 4;
+      let px = H * (Number(T.size)||4) / 100; const minPx = px * 0.45; let lines;
+      for(;;){ ctx.font = fontOf(T, px); lines = gcWrap(ctx, opts.text, maxW);
+        if((lines.length <= maxLines && lines.every(l=> ctx.measureText(l).width <= maxW)) || px <= minPx) break; px -= 2; }
+      const lh = px * 1.22; let y = H * T.y / 100 - (lines.length - 1) * lh / 2;
+      ctx.textAlign = T.align || 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = T.color || '#171512';
+      const x = T.align === 'left' ? W * T.x / 100 - maxW / 2 : (T.align === 'right' ? W * T.x / 100 + maxW / 2 : W * T.x / 100);
+      lines.forEach(l=>{ ctx.fillText(l, x, y); y += lh; });
+    }
+    put(L.number, opts.number ? (L.number.prefix || '') + opts.number : '');
+    put(L.date, opts.dateLabel ? (L.date.prefix || '') + opts.dateLabel : '');
+    if(L.qr && L.qr.show && opts.qrImg){ const sz = W * (Number(L.qr.size)||18) / 100; ctx.drawImage(opts.qrImg, W * L.qr.x / 100 - sz/2, H * L.qr.y / 100 - sz/2, sz, sz); }
+  }
+
+  // ---------- окно «🎨 Дизайны сертификатов» (руководитель и маркетолог) ----------
+  function openGiftCertDesigns(onDone){
+    if(!gcCanManageDesigns()) return;
+    document.querySelectorAll('#gcd-overlay').forEach(x=> x.remove());
+    const wrap = document.createElement('div'); wrap.id = 'gcd-overlay'; wrap.className = 'ts-overlay'; document.body.appendChild(wrap);
+    const ui = { edit: null, field: 'text', draft: null, busy: false };
+    const close = ()=>{ wrap.remove(); if(typeof onDone === 'function') onDone(); };
+    wrap.onclick = (e)=>{ if(e.target === wrap && !ui.edit) close(); };
+    const sample = { text: 'Арт-свидание\n«Керамика»', number: '123', dateLabel: lgDateDots ? lgDateDots(todayStr()) : todayStr() };
+    const persist = async (msg)=>{ try{ await gcSaveDesigns(); if(msg) showToast(msg); }catch(e){ showToast('Не удалось сохранить — проверьте интернет', 'error'); } };
+    const draw = ()=>{
+      const list = gcDesigns();
+      if(ui.edit){ drawEditor(); return; }
+      wrap.innerHTML = `<div class="mday-modal" style="max-width:820px;">
+        <div class="mday-head"><div class="mday-ttl"><div class="mday-name">🎨 Дизайны сертификатов</div><div class="mday-sub">Менеджер выбирает дизайн при создании сертификата</div></div><button class="mday-x" data-x>×</button></div>
+        <div style="padding:14px 18px 18px;">
+          <div style="font-size:12.5px;color:var(--ink-soft);line-height:1.5;margin-bottom:12px;">Загрузите JPG (например, из Canva). <b>Готовый макет</b> — картинка и есть сертификат: оставьте на ней пустые места, а приложение впишет туда текст, номер, дату и QR — места задаются в «Настроить». <b>Только фон</b> — картинка встанет вместо живописного фона, белая карточка с текстом останется как в стандартном.</div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:12px;">
+            <div style="border:1px solid var(--line);border-radius:12px;padding:8px;${!gcDefaultDesignId() ? 'outline:2px solid var(--accent);' : ''}">
+              <div style="height:180px;display:flex;align-items:center;justify-content:center;background:#EDE6D6;border-radius:8px;font-size:12px;color:var(--ink-soft);text-align:center;">Стандартный<br>(живописный фон)</div>
+              <div style="font-weight:600;font-size:13px;margin-top:6px;">Стандартный</div>
+              <label style="font-size:12px;display:flex;gap:5px;align-items:center;margin-top:4px;"><input type="radio" name="gcd-def" value="" ${!gcDefaultDesignId() ? 'checked' : ''}> по умолчанию</label>
+            </div>
+            ${list.map(d=> `<div style="border:1px solid var(--line);border-radius:12px;padding:8px;${d.isDefault && !d.hidden ? 'outline:2px solid var(--accent);' : ''}${d.hidden ? 'opacity:.55;' : ''}">
+              <div style="height:180px;display:flex;align-items:center;justify-content:center;background:#f5f2ea;border-radius:8px;overflow:hidden;"><canvas data-thumb="${escapeHtml(d.id)}" style="max-width:100%;max-height:180px;"></canvas></div>
+              <input type="text" data-dname="${escapeHtml(d.id)}" value="${escapeHtml(d.name||'')}" style="width:100%;box-sizing:border-box;margin-top:6px;font-weight:600;font-size:13px;">
+              <select data-dmode="${escapeHtml(d.id)}" style="width:100%;margin-top:4px;font-size:12px;"><option value="full" ${d.mode==='full'?'selected':''}>Готовый макет</option><option value="bg" ${d.mode!=='full'?'selected':''}>Только фон</option></select>
+              <label style="font-size:12px;display:flex;gap:5px;align-items:center;margin-top:4px;"><input type="radio" name="gcd-def" value="${escapeHtml(d.id)}" ${d.isDefault && !d.hidden ? 'checked' : ''} ${d.hidden ? 'disabled' : ''}> по умолчанию</label>
+              <label style="font-size:12px;display:flex;gap:5px;align-items:center;"><input type="checkbox" data-dhide="${escapeHtml(d.id)}" ${d.hidden ? 'checked' : ''}> скрыть от менеджеров</label>
+              <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:6px;">
+                ${d.mode === 'full' ? `<button class="btn btn-primary" data-dedit="${escapeHtml(d.id)}" style="font-size:12px;padding:4px 8px;">✎ Настроить</button>` : ''}
+                <label class="btn btn-ghost" style="font-size:12px;padding:4px 8px;cursor:pointer;">🔄 JPG<input type="file" accept="image/jpeg,image/png,image/webp" data-dimg="${escapeHtml(d.id)}" style="display:none;"></label>
+                <button class="btn btn-ghost" data-ddel="${escapeHtml(d.id)}" style="font-size:12px;padding:4px 8px;color:var(--danger);">Удалить</button>
+              </div>
+            </div>`).join('')}
+            <label style="border:2px dashed var(--line-strong);border-radius:12px;min-height:200px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;cursor:pointer;font-size:13px;color:var(--ink-soft);text-align:center;padding:8px;">
+              <span style="font-size:28px;">＋</span>Новый дизайн<br><span style="font-size:11.5px;">загрузить JPG</span>
+              <input type="file" accept="image/jpeg,image/png,image/webp" id="gcd-new" style="display:none;">
+            </label>
+          </div>
+          ${ui.busy ? '<div style="margin-top:10px;font-size:12.5px;">⏳ Загружаю картинку…</div>' : ''}
+          <div style="display:flex;justify-content:flex-end;margin-top:14px;"><button class="btn btn-primary" data-x>Готово</button></div>
+        </div></div>`;
+      wrap.querySelectorAll('[data-x]').forEach(x=> x.onclick = close);
+      // превью
+      list.forEach(d=>{ const c = wrap.querySelector(`[data-thumb="${CSS.escape(d.id)}"]`); if(!c) return; const sz = gcCanvasSize(d); c.width = sz.w; c.height = sz.h;
+        Promise.all([gcLoadDesignImg(d.id), loadGiftCertQrImg(), loadGiftCertFonts()]).then(([img])=>{ drawGiftCertificateDesigned(c, { ...sample, qrImg: _giftCertQrImgCache }, d, img); }); });
+      wrap.querySelectorAll('[data-dname]').forEach(el=> el.onchange = ()=>{ const d = gcDesignById(el.dataset.dname); if(!d) return; d.name = el.value.trim() || 'Дизайн'; persist('Название сохранено'); });
+      wrap.querySelectorAll('[data-dmode]').forEach(el=> el.onchange = ()=>{ const d = gcDesignById(el.dataset.dmode); if(!d) return; d.mode = el.value; if(d.mode === 'full' && !d.layout) d.layout = gcDefaultLayout(); persist('Сохранено'); draw(); });
+      wrap.querySelectorAll('input[name="gcd-def"]').forEach(el=> el.onchange = ()=>{ gcDesigns().forEach(d=> d.isDefault = d.id === el.value); persist('Дизайн по умолчанию выбран'); draw(); });
+      wrap.querySelectorAll('[data-dhide]').forEach(el=> el.onchange = ()=>{ const d = gcDesignById(el.dataset.dhide); if(!d) return; d.hidden = el.checked; if(d.hidden) d.isDefault = false; persist(d.hidden ? 'Скрыт от менеджеров' : 'Снова доступен менеджерам'); draw(); });
+      wrap.querySelectorAll('[data-dedit]').forEach(el=> el.onclick = ()=>{ const d = gcDesignById(el.dataset.dedit); if(!d) return; ui.edit = d.id; ui.draft = JSON.parse(JSON.stringify({ ...gcDefaultLayout(), ...(d.layout||{}) })); ui.field = 'text'; draw(); });
+      wrap.querySelectorAll('[data-ddel]').forEach(el=> el.onclick = async ()=>{
+        const d = gcDesignById(el.dataset.ddel); if(!d) return;
+        if(!confirm(`Удалить дизайн «${d.name}»? Уже скачанные сертификаты останутся как были.`)) return;
+        state.certDesigns.list = gcDesigns().filter(x=> x.id !== d.id); delete _gcImgCache[d.id];
+        await persist('Дизайн удалён'); try{ await deleteAttachedPhoto('gift-cert-design-img:' + d.id); }catch(e){} draw();
+      });
+      const upload = async (file, existing)=>{
+        if(!file) return;
+        if(!/^image\//.test(file.type)){ showToast('Нужна картинка JPG', 'error'); return; }
+        ui.busy = true; draw();
+        try{
+          const r = await gcReadImageFile(file);
+          const id = existing ? existing.id : 'd' + uid();
+          await saveAttachedPhoto('gift-cert-design-img:' + id, r.dataUrl); delete _gcImgCache[id];
+          if(!state.certDesigns || !Array.isArray(state.certDesigns.list)) state.certDesigns = { list: [] };
+          if(existing){ existing.w = r.w; existing.h = r.h; }
+          else state.certDesigns.list.push({ id, name: String(file.name||'Дизайн').replace(/\.[a-z0-9]+$/i,'').slice(0, 40) || 'Дизайн', mode: 'full', w: r.w, h: r.h, layout: gcDefaultLayout(), createdAt: new Date().toISOString() });
+          await gcSaveDesigns();
+          ui.busy = false;
+          showToast(existing ? 'Картинка заменена' : 'Дизайн добавлен — теперь укажите, где писать текст');
+          if(!existing){ const d = gcDesignById(id); ui.edit = id; ui.draft = JSON.parse(JSON.stringify(d.layout)); ui.field = 'text'; }
+          draw();
+        }catch(e){ ui.busy = false; draw(); showToast('Не удалось загрузить картинку — проверьте интернет', 'error'); }
+      };
+      { const n = wrap.querySelector('#gcd-new'); if(n) n.onchange = ()=> upload(n.files && n.files[0], null); }
+      wrap.querySelectorAll('[data-dimg]').forEach(el=> el.onchange = ()=> upload(el.files && el.files[0], gcDesignById(el.dataset.dimg)));
+    };
+    // редактор расположения полей (готовый макет): клик по картинке ставит выбранное поле в это место
+    const drawEditor = ()=>{
+      const d = gcDesignById(ui.edit); if(!d){ ui.edit = null; draw(); return; }
+      const L = ui.draft; const F = L[ui.field]; const sz = gcCanvasSize(d);
+      const rng = (k, lbl, min, max, step)=> `<label style="display:flex;align-items:center;gap:6px;font-size:12px;margin:3px 0;"><span style="min-width:92px;">${lbl}</span><input type="range" data-lk="${k}" min="${min}" max="${max}" step="${step}" value="${F[k]}" style="flex:1;"><span data-lv="${k}" style="min-width:34px;text-align:right;font-family:var(--font-mono);">${F[k]}</span></label>`;
+      wrap.innerHTML = `<div class="mday-modal" style="max-width:900px;">
+        <div class="mday-head"><div class="mday-ttl"><div class="mday-name">✎ ${escapeHtml(d.name)}</div><div class="mday-sub">Выберите поле и нажмите на картинку — поле встанет в это место. Точнее — ползунками.</div></div><button class="mday-x" data-back>×</button></div>
+        <div style="padding:14px 18px 18px;display:flex;gap:18px;flex-wrap:wrap;align-items:flex-start;">
+          <div style="flex:0 0 auto;"><canvas id="gcd-prev" width="${sz.w}" height="${sz.h}" style="width:300px;height:${Math.round(300*sz.h/sz.w)}px;border-radius:6px;box-shadow:0 6px 20px rgba(0,0,0,.18);cursor:crosshair;"></canvas>
+            <div style="font-size:11px;color:var(--ink-soft);margin-top:4px;">Пример: «Арт-свидание «Керамика»», №123</div></div>
+          <div style="flex:1;min-width:260px;">
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">${GC_FIELDS.map(([k,l])=> `<button type="button" class="btn ${ui.field===k?'btn-primary':'btn-ghost'}" data-fld="${k}" style="font-size:12px;padding:4px 10px;">${L[k].show ? '' : '🚫 '}${l}</button>`).join('')}</div>
+            <label style="display:flex;gap:6px;align-items:center;font-size:13px;margin-bottom:6px;"><input type="checkbox" data-lshow ${F.show ? 'checked' : ''}> показывать на сертификате</label>
+            ${rng('x', 'по горизонтали, %', 0, 100, 0.5)}${rng('y', 'по вертикали, %', 0, 100, 0.5)}
+            ${ui.field === 'qr' ? rng('size', 'размер, % ширины', 5, 50, 0.5) : rng('size', 'размер шрифта', 1, 12, 0.1)}
+            ${ui.field === 'text' ? rng('w', 'ширина блока, %', 20, 100, 1) + rng('lines', 'макс. строк', 1, 8, 1) : ''}
+            ${ui.field !== 'qr' ? `<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;font-size:12px;margin-top:6px;">
+              <label>цвет <input type="color" data-lcolor value="${escapeHtml(F.color||'#171512')}" style="width:42px;height:26px;padding:0;border:none;vertical-align:middle;"></label>
+              <label>шрифт <select data-lfont style="font-size:12px;">${GC_FONT_LABELS.map(([k,l])=> `<option value="${k}" ${F.font===k?'selected':''}>${l}</option>`).join('')}</select></label>
+              <label>выравнивание <select data-lalign style="font-size:12px;">${[['left','влево'],['center','по центру'],['right','вправо']].map(([k,l])=> `<option value="${k}" ${(F.align||'center')===k?'selected':''}>${l}</option>`).join('')}</select></label>
+            </div>` : `<div style="font-size:11.5px;color:var(--ink-soft);margin-top:4px;">QR ведёт туда же, куда в стандартном сертификате.</div>`}
+            ${ui.field === 'number' || ui.field === 'date' ? `<label style="display:block;font-size:12px;margin-top:6px;">текст перед значением<input type="text" data-lprefix value="${escapeHtml(F.prefix||'')}" placeholder="${ui.field === 'number' ? 'например: № ' : 'например: Дата приобретения: '}" style="width:100%;box-sizing:border-box;"></label>` : ''}
+            <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px;flex-wrap:wrap;">
+              <button class="btn btn-ghost" data-lreset>Сбросить расположение</button>
+              <button class="btn btn-ghost" data-back>Отмена</button>
+              <button class="btn btn-primary" data-lsave>Сохранить</button>
+            </div>
+          </div>
+        </div></div>`;
+      const cv = wrap.querySelector('#gcd-prev');
+      const redraw = ()=> gcLoadDesignImg(d.id).then(img=> drawGiftCertificateDesigned(cv, { ...sample, qrImg: _giftCertQrImgCache }, { ...d, mode:'full', layout: L }, img));
+      Promise.all([loadGiftCertQrImg(), loadGiftCertFonts()]).then(redraw);
+      cv.onclick = (ev)=>{ const r = cv.getBoundingClientRect(); F.x = Math.round((ev.clientX - r.left) / r.width * 1000) / 10; F.y = Math.round((ev.clientY - r.top) / r.height * 1000) / 10; F.show = true; drawEditor(); };
+      wrap.querySelectorAll('[data-fld]').forEach(b=> b.onclick = ()=>{ ui.field = b.dataset.fld; drawEditor(); });
+      wrap.querySelectorAll('[data-lk]').forEach(el=> el.oninput = ()=>{ F[el.dataset.lk] = Number(el.value); const v = wrap.querySelector(`[data-lv="${el.dataset.lk}"]`); if(v) v.textContent = el.value; redraw(); });
+      { const e1 = wrap.querySelector('[data-lshow]'); if(e1) e1.onchange = ()=>{ F.show = e1.checked; drawEditor(); }; }
+      { const e2 = wrap.querySelector('[data-lcolor]'); if(e2) e2.oninput = ()=>{ F.color = e2.value; redraw(); }; }
+      { const e3 = wrap.querySelector('[data-lfont]'); if(e3) e3.onchange = ()=>{ F.font = e3.value; redraw(); }; }
+      { const e4 = wrap.querySelector('[data-lalign]'); if(e4) e4.onchange = ()=>{ F.align = e4.value; redraw(); }; }
+      { const e5 = wrap.querySelector('[data-lprefix]'); if(e5) e5.oninput = ()=>{ F.prefix = e5.value; redraw(); }; }
+      wrap.querySelectorAll('[data-back]').forEach(b=> b.onclick = ()=>{ ui.edit = null; draw(); });
+      wrap.querySelector('[data-lreset]').onclick = ()=>{ ui.draft = gcDefaultLayout(); drawEditor(); };
+      wrap.querySelector('[data-lsave]').onclick = async ()=>{ d.layout = JSON.parse(JSON.stringify(ui.draft)); d.mode = 'full'; await persist('Расположение сохранено'); ui.edit = null; draw(); };
+    };
+    draw();
+  }
   const MARKETING_SOCIAL_NETWORKS = ['ТГ','ВК','Инста','Макс','Сайт','Гео','Авито'];
 
   const HOSTESS_LIST = ['Ира','Оксана','Соня','Сара'];
@@ -4982,6 +5197,10 @@
       const mpk = await window.storage.get('master-packages', true);
       state.masterPkgCfg = mpk ? JSON.parse(mpk.value) : {};
     }catch(e){ state.masterPkgCfg = {}; }
+    try{
+      const gcd = await window.storage.get('gift-cert-designs', true);
+      state.certDesigns = gcd ? JSON.parse(gcd.value) : { list: [] };
+    }catch(e){ state.certDesigns = { list: [] }; }
     try{
       const mat = await window.storage.get('master-attendance', true);
       state.masterAttendance = mat ? JSON.parse(mat.value) : {};
@@ -7273,7 +7492,32 @@
   }
   let _cancelSyncTimer = null;
   function leadsCancelSyncSoon(){ clearTimeout(_cancelSyncTimer); _cancelSyncTimer = setTimeout(()=>{ leadsCancelSync().catch(e=> console.warn('cancel sync', e)); }, 800); }
+  // ✍ кто из сотрудников записал гостя: ставится при сохранении мероприятия — для гостей, которых не было
+  // в прошлой версии (любым способом: карточка, заявка, перенос, касса). Старые гости без отметки — без подписи.
+  function stampGuestAuthors(){
+    const base = new Map((state._eventsBaseline||[]).filter(Boolean).map(e=> [e.id, e]));
+    let who = ''; try{ who = feedWho(); }catch(err){ who = ROLE_LABELS[state.currentRole] || ''; }
+    const now = new Date().toISOString();
+    (state.events||[]).forEach(e=>{
+      if(!e || !Array.isArray(e.guestList) || !e.guestList.length) return;
+      const b = base.get(e.id);
+      const old = new Map(((b && b.guestList) || []).filter(g=> g && g.id).map(g=> [g.id, g]));
+      e.guestList.forEach(g=>{
+        if(!g || g.addedBy) return;
+        const og = g.id ? old.get(g.id) : null;
+        if(og){ if(og.addedBy){ g.addedBy = og.addedBy; g.addedAt = og.addedAt || ''; } return; } // карточка пересобрала гостя — переносим отметку
+        if(!String(g.name||'').trim() && !String(g.phone||'').trim()) return;
+        g.addedBy = who; g.addedAt = now;
+      });
+    });
+  }
+  function guestAuthorLineHtml(g){
+    if(!g || !g.addedBy) return '';
+    let t = ''; try{ if(g.addedAt) t = new Date(g.addedAt).toLocaleString('ru-RU', { day:'2-digit', month:'2-digit', hour:'2-digit', minute:'2-digit', timeZone:'Asia/Omsk' }); }catch(e){}
+    return `<div class="guest-author" style="font-size:10.5px;color:var(--ink-soft);opacity:.75;margin-top:3px;">записал(а): ${escapeHtml(g.addedBy)}${t ? ' · ' + escapeHtml(t) : ''}</div>`;
+  }
   async function saveEvents(){
+    try{ stampGuestAuthors(); }catch(err){ console.warn('guest authors', err); }
     // керамика (300 ₽ Василене + 150 ₽ студии за изделие) и смола — пересчитываем перед каждым сохранением,
     // чтобы себестоимость вписывалась сразу при создании мероприятия и обновлялась при изменении гостей/изделий
     try{ refreshCeramicsAlloc(); state.events.forEach(e=>{ applyKeywordPayToEvent(e); applyCatalogCostToEvent(e); }); refreshVirtualSalaryAdj(); }catch(err){ console.warn('auto cost', err); }
@@ -11631,10 +11875,22 @@
     return body;
   }
 
+  // следующий номер сертификата — по очереди за ПРЕДЫДУЩИМ (последним по дате продажи, при равных датах —
+  // последним добавленным): был 23 → будет 24; формат сохраняется («СП-023» → «СП-024»); занятые номера пропускаются
+  function certNumParts(n){ const s = String(n ?? '').trim(); const m = s.match(/^(.*?)(\d+)(\D*)$/); return m ? { pre: m[1], num: Number(m[2]), width: m[2].length, suf: m[3] } : null; }
   function nextCertNumber(){
-    const nums = state.certificates.map(c=>Number(c.number)||0);
-    return nums.length ? Math.max(...nums) + 1 : 1;
+    const list = (state.certificates||[]).filter(Boolean);
+    const used = new Set(list.map(c=> String(c.number ?? '').trim().toLowerCase()));
+    let last = null, lastKey = '';
+    list.forEach((c, i)=>{ const p = certNumParts(c.number); if(!p) return; const k = (c.saleDate || '0000-00-00') + '|' + String(i).padStart(6, '0'); if(k >= lastKey){ lastKey = k; last = p; } });
+    if(!last) return 1;
+    const plain = !last.pre && !last.suf && last.width === String(last.num).length;
+    const fmt = (k)=> plain ? String(k) : last.pre + String(k).padStart(last.width, '0') + last.suf;
+    let n = last.num + 1;
+    while(used.has(fmt(n).toLowerCase())) n++;
+    return plain ? n : fmt(n);
   }
+  function certNumberTaken(num, exceptId){ const k = String(num ?? '').trim().toLowerCase(); return !!k && (state.certificates||[]).some(c=> c && c.id !== exceptId && String(c.number ?? '').trim().toLowerCase() === k); }
 
   // сворачиваемый блок в разделе «Маркетинг»: заголовок + короткая сводка видны всегда, содержимое — по нажатию.
   // Открыт/закрыт запоминается на время работы (state.mkFold), по умолчанию — как передано в defOpen.
@@ -14625,6 +14881,7 @@
         <div style="font-size:12px;color:var(--ink-soft);font-family:var(--font-mono);">Всего: ${state.certificates.length} · В процессе: ${state.certificates.filter(c=>c.status!=='used').length} · Использовано: ${state.certificates.filter(c=>c.status==='used').length} · 🖨 Печатных: ${printedCount} · 💻 Электронных: ${electronicCount}</div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
           <button class="btn btn-ghost" id="btn-gen-gift-cert">🎁 Создать сертификат</button>
+          ${gcCanManageDesigns() ? `<button class="btn btn-ghost" id="btn-gift-cert-designs" onclick="window.__openGcDesigns && window.__openGcDesigns()">🎨 Дизайны</button>` : ''}
           <button class="btn btn-primary" id="btn-add-cert">+ Добавить сертификат</button>
         </div>
       </div>
@@ -14849,7 +15106,7 @@
               <div class="cell">${r.paymentDate ? formatDateText(r.paymentDate) : '—'}</div>
               <div class="cell">${escapeHtml(r.source||'')}</div>
               <div><span class="cert-badge ${r.status==='refunded'?'used':'in_progress'}">${REFUND_STATUS_LABEL[r.status||'in_progress']}</span></div>
-              <div class="reason">${escapeHtml(r.reason||'')}${r.source==='Точка'&&r.fullName?' · '+escapeHtml(r.fullName):''}${r.eventId?' <span style="color:var(--ink-soft);font-size:11px;">🔗 '+escapeHtml(linkedEventLabel(r.eventId))+(r.guestId?' — '+escapeHtml(linkedRefundGuestLabel(r.eventId, r.guestId)):'')+'</span>':''}${r.manualLabel?' <span style="color:var(--ink-soft);font-size:11px;">📝 '+escapeHtml(r.manualLabel)+'</span>':''}${r.certId?' <span style="color:var(--ink-soft);font-size:11px;">🎟 '+escapeHtml(linkedCertLabel(r.certId))+'</span>':''}</div>
+              <div class="reason">${r.contact ? refundContactLinksHtml(r.contact, true) + ' · ' : (r.status !== 'refunded' ? '<span style="color:var(--danger);font-size:11px;">нет контакта · </span>' : '')}${escapeHtml(r.reason||'')}${r.source==='Точка'&&r.fullName?' · '+escapeHtml(r.fullName):''}${r.eventId?' <span style="color:var(--ink-soft);font-size:11px;">🔗 '+escapeHtml(linkedEventLabel(r.eventId))+(r.guestId?' — '+escapeHtml(linkedRefundGuestLabel(r.eventId, r.guestId)):'')+'</span>':''}${r.manualLabel?' <span style="color:var(--ink-soft);font-size:11px;">📝 '+escapeHtml(r.manualLabel)+'</span>':''}${r.certId?' <span style="color:var(--ink-soft);font-size:11px;">🎟 '+escapeHtml(linkedCertLabel(r.certId))+'</span>':''}</div>
             </div>
           `, r=>r.amount, false)}
       `}
@@ -14925,7 +15182,7 @@
       requireUnlock(()=>{
         state.modal = {type:'gift-cert-gen', giftCert:{
           text: 'Арт-свидание\n«Керамика»', number: nextCertNumber(), date: todayStr(),
-          account: 'Точка', amount: '', purpose: 'sale',
+          account: 'Точка', amount: '', purpose: 'sale', designId: gcDefaultDesignId(),
         }};
         render();
       });
@@ -26866,6 +27123,14 @@
     };
   }
 
+  window.__openGcDesigns = ()=> requireUnlock(()=> openGiftCertDesigns(()=> render()));
+  function gcDesignPickerHtml(g){
+    const list = gcDesigns().filter(d=> !d.hidden || d.id === g.designId);
+    if(!list.length && !gcCanManageDesigns()) return '';
+    const chip = (id, label)=> `<button type="button" class="btn ${(g.designId||'') === id ? 'btn-primary' : 'btn-ghost'}" data-gcdesign="${escapeHtml(id)}" style="font-size:12px;padding:4px 10px;">${escapeHtml(label)}</button>`;
+    return `<div class="field"><label>Дизайн</label><div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">${chip('', 'Стандартный')}${list.map(d=> chip(d.id, d.name || 'Дизайн')).join('')}
+      ${gcCanManageDesigns() ? `<button type="button" class="btn btn-ghost" id="gc-designs-manage" style="font-size:12px;padding:4px 10px;">🎨 Дизайны…</button>` : ''}</div></div>`;
+  }
   function renderGiftCertGenModal(){
     const g = state.modal.giftCert;
     return `
@@ -26876,6 +27141,7 @@
         </div>
         <div class="modal-body" style="display:flex;gap:20px;flex-wrap:wrap;align-items:flex-start;">
           <div style="flex:1;min-width:240px;display:flex;flex-direction:column;gap:14px;">
+            ${gcDesignPickerHtml(g)}
             <div class="field">
               <label>Основной текст на сертификате</label>
               <textarea id="gc-text" rows="3" placeholder="Например:&#10;Арт-свидание&#10;«Керамика»">${escapeHtml(g.text||'')}</textarea>
@@ -26929,7 +27195,7 @@
             <div style="font-size:11px;color:var(--ink-soft);" id="gc-save-hint">${(g.purpose||'sale')==='sale'?'При скачивании сертификат автоматически запишется в базу сертификатов и доходом в «Книгу» (по выбранному способу оплаты).':'При скачивании сертификат автоматически запишется в базу сертификатов как маркетинговый — без дохода в «Книге» (его себестоимость учитывается в разделе «Маркетинг», если сертификат передан блогеру или по акции).'}</div>
           </div>
           <div style="flex:0 0 auto;display:flex;flex-direction:column;align-items:center;gap:10px;">
-            <canvas id="gc-canvas" width="1080" height="1536" style="width:220px;height:313px;border-radius:6px;box-shadow:0 6px 20px rgba(0,0,0,0.18);background:#fff;"></canvas>
+            ${(()=>{ const sz = gcCanvasSize(gcDesignById(g.designId)); return `<canvas id="gc-canvas" width="${sz.w}" height="${sz.h}" style="width:220px;height:${Math.round(220*sz.h/sz.w)}px;border-radius:6px;box-shadow:0 6px 20px rgba(0,0,0,0.18);background:#fff;"></canvas>`; })()}
             <div style="display:flex;gap:8px;width:100%;">
               <button class="btn btn-primary" id="gc-download-png" style="flex:1;">⬇ PNG</button>
               <button class="btn btn-primary" id="gc-download-jpg" style="flex:1;">⬇ JPG</button>
@@ -27004,17 +27270,35 @@
       };
       return state.modal.giftCert;
     }
+    let gcDesignImg = null;
     function redraw(){
       const g = currentState();
-      drawGiftCertificate(canvas, {
+      const design = gcDesignById(g.designId);
+      const sz = gcCanvasSize(design);
+      if(canvas.width !== sz.w || canvas.height !== sz.h){ canvas.width = sz.w; canvas.height = sz.h; canvas.style.height = Math.round(220 * sz.h / sz.w) + 'px'; }
+      drawGiftCertificateDesigned(canvas, {
         text: g.text,
         number: g.number,
         dateLabel: g.date ? g.date.split('-').reverse().join('.') : '',
         qrImg: _giftCertQrImgCache,
         bgImg: _giftCertBgImgCache,
-      });
+      }, design, design ? gcDesignImg : null);
     }
-    Promise.all([loadGiftCertQrImg(), loadGiftCertBgImg(), loadGiftCertFonts()]).then(()=>{ redraw(); });
+    function loadDesignAndRedraw(){
+      const id = state.modal.giftCert.designId || '';
+      gcDesignImg = null;
+      if(!id){ redraw(); return; }
+      gcLoadDesignImg(id).then(img=>{ if((state.modal.giftCert.designId||'') !== id) return; gcDesignImg = img;
+        if(!img && saveStatusEl) saveStatusEl.textContent = 'Картинка дизайна не загрузилась — показан стандартный';
+        redraw(); });
+    }
+    overlay.querySelectorAll('[data-gcdesign]').forEach(b=> b.onclick = ()=>{
+      currentState(); state.modal.giftCert.designId = b.dataset.gcdesign || '';
+      overlay.querySelectorAll('[data-gcdesign]').forEach(x=>{ const on = x === b; x.classList.toggle('btn-primary', on); x.classList.toggle('btn-ghost', !on); });
+      loadDesignAndRedraw();
+    });
+    { const mg = overlay.querySelector('#gc-designs-manage'); if(mg) mg.onclick = ()=>{ currentState(); openGiftCertDesigns(()=> render()); }; }
+    Promise.all([loadGiftCertQrImg(), loadGiftCertBgImg(), loadGiftCertFonts()]).then(()=>{ loadDesignAndRedraw(); });
     redraw();
     [textEl, numberEl, dateEl, accountEl, amountEl].forEach(el=> el.addEventListener('input', redraw));
 
@@ -27037,6 +27321,12 @@
         return false;
       }
       const certId = g.certId || uid();
+      // номер успели занять (другой менеджер создал сертификат одновременно) — берём следующий свободный
+      if(certNumberTaken(g.number, certId)){
+        const was = g.number; const nn = nextCertNumber();
+        numberEl.value = nn; state.modal.giftCert.number = String(nn); g.number = String(nn); redraw();
+        showToast(`Номер ${was} уже занят — поставлен №${nn}`);
+      }
       const amountNum = parseInt(g.amount) || 0;
       let incomeId = g.incomeId || '';
 
@@ -27061,7 +27351,7 @@
         id: certId, number: String(g.number).trim(), channel: CERT_CHANNELS[0], certType: 'Электронный',
         certKind: 'value', purpose: isSale ? 'sale' : 'marketing', specificEventType: '', saleDate: g.date, amount: amountNum,
         status: 'in_progress', redemptions: [], useDate: '', eventId: '', ownerName: g.ownerName || '', ownerContact: g.ownerContact || '',
-        incomeId: incomeId, account: g.account || 'Точка', comment: 'Сгенерирован через «Создать сертификат»',
+        incomeId: incomeId, account: g.account || 'Точка', comment: 'Сгенерирован через «Создать сертификат»' + (gcDesignById(g.designId) ? ` · дизайн «${gcDesignById(g.designId).name}»` : ''), designId: g.designId || '',
         hasReceiptPhoto: !!g.receiptData,
       };
       if(g.receiptChanged){
@@ -27720,6 +28010,24 @@
     });
     return changed;
   }
+  // 💬 где диалог с человеком, кому возврат: телефон, ссылка на соцсеть или @ник → ссылки «открыть диалог»
+  function refundContactLinks(v){
+    v = String(v||'').trim(); if(!v) return [];
+    const m = v.match(/https?:\/\/\S+/i) || v.match(/(?:^|\s)((?:t\.me|vk\.com|vk\.me|wa\.me|instagram\.com|www\.instagram\.com|max\.ru|ok\.ru)\/\S+)/i);
+    if(m){ const url = /^https?:/i.test(m[0].trim()) ? m[0].trim() : 'https://' + (m[1] || m[0]).trim();
+      const host = (url.match(/^https?:\/\/(?:www\.)?([^\/]+)/i)||[])[1] || 'ссылка';
+      const lbl = /t\.me|telegram/i.test(host) ? '✈️ Telegram' : (/vk\./i.test(host) ? '💬 ВКонтакте' : (/wa\.me|whatsapp/i.test(host) ? '💬 WhatsApp' : (/instagram/i.test(host) ? '💬 Instagram' : '🔗 ' + host)));
+      return [{ url, label: lbl }]; }
+    const nick = v.match(/^@([A-Za-z0-9_]{4,})$/); if(nick) return [{ url: 'https://t.me/' + nick[1], label: '✈️ Telegram @' + nick[1] }];
+    const d = v.replace(/\D/g, '');
+    if(d.length >= 10 && d.length <= 12){ const n = d.length === 11 && /^[78]/.test(d) ? '7' + d.slice(1) : (d.length === 10 ? '7' + d : d);
+      return [{ url: 'https://t.me/+' + n, label: '✈️ Telegram' }, { url: 'https://wa.me/' + n, label: '💬 WhatsApp' }, { url: 'tel:+' + n, label: '📞 Позвонить' }]; }
+    return [];
+  }
+  function refundContactValid(v){ return refundContactLinks(v).length > 0; }
+  function refundContactLinksHtml(v, small){
+    return refundContactLinks(v).map(l=> `<a href="${escapeHtml(l.url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()" style="${small ? 'font-size:11.5px;' : 'font-size:12.5px;'}white-space:nowrap;">${escapeHtml(l.label)}</a>`).join(small ? ' · ' : ' &nbsp; ');
+  }
   function renderRefundModal(refund, isNew){
     // тип возврата определяет весь дальнейший алгоритм заполнения формы:
     // "мероприятие" — обязательно выбрать и мероприятие, и конкретного человека в нём;
@@ -27756,6 +28064,12 @@
           <div class="field">
             <label>Причина возврата</label>
             <textarea id="r-reason" placeholder="Почему возвращаем...">${escapeHtml(refund.reason||'')}</textarea>
+          </div>
+          <div class="field">
+            <label>Где диалог с человеком <span style="color:var(--danger);">*</span></label>
+            <input type="text" id="r-contact" value="${escapeHtml(refund.contact||'')}" placeholder="+7 913 … или ссылка t.me/… vk.com/… instagram.com/… или @ник" autocomplete="off">
+            <div id="r-contact-links" style="margin-top:5px;min-height:16px;">${refundContactLinksHtml(refund.contact)}</div>
+            <div style="font-size:11px;color:var(--ink-soft);margin-top:2px;">Обязательно: номер телефона или ссылка на соцсеть того, кому возвращаем, — чтобы в один клик открыть переписку с ним.</div>
           </div>
           <div class="field">
             <label>Статус</label>
@@ -27855,6 +28169,16 @@
   }
 
   function attachRefundModalEvents(overlay){
+    { const ci = overlay.querySelector('#r-contact'), cl = overlay.querySelector('#r-contact-links');
+      if(ci && cl) ci.addEventListener('input', ()=>{ cl.innerHTML = refundContactLinksHtml(ci.value) || (ci.value.trim() ? '<span style="font-size:11.5px;color:var(--danger);">Не похоже на номер или ссылку</span>' : ''); ci.style.borderColor = ''; });
+      // выбрали гостя мероприятия — если поле пустое, подставляем его телефон
+      overlay.addEventListener('change', (ev)=>{
+        if(!ci || !ev.target || ev.target.id !== 'r-guest' || ci.value.trim()) return;
+        const evId = (overlay.querySelector('#r-event')||{}).value; const e = evId ? state.events.find(x=> x.id === evId) : null;
+        const g = e && Array.isArray(e.guestList) ? e.guestList.find(x=> x.id === ev.target.value) : null;
+        if(g && g.phone){ ci.value = g.phone; ci.dispatchEvent(new Event('input')); }
+      });
+    }
     const cancelBtn = overlay.querySelector('#btn-cancel-refund');
     if(cancelBtn) cancelBtn.onclick = ()=>{ state.modal = null; overlay.remove(); };
 
@@ -28084,6 +28408,9 @@
       if(amountRaw === '' || Number(amountRaw) < 0) markInvalid('r-amount');
       if(!paymentDateVal) markInvalid('r-payment-date');
       if(!reasonVal) markInvalid('r-reason');
+      const contactVal = (overlay.querySelector('#r-contact')||{value:''}).value.trim();
+      const contactMissing = !refundContactValid(contactVal);
+      if(contactMissing) markInvalid('r-contact');
       let tochkaMissing = false;
       if(source === 'Точка'){
         if(!fullNameVal){ tochkaMissing = true; markInvalid('r-fullname'); }
@@ -28155,8 +28482,10 @@
         }
       }
 
-      if(!requestDateVal || amountRaw==='' || Number(amountRaw)<0 || !paymentDateVal || !reasonVal || tochkaMissing || refundExceedsReceived || refundExceedsCertRemaining || eventMissing || guestMissing || certMissing){
-        showGapWarningBanner(eventMissing
+      if(!requestDateVal || amountRaw==='' || Number(amountRaw)<0 || !paymentDateVal || !reasonVal || contactMissing || tochkaMissing || refundExceedsReceived || refundExceedsCertRemaining || eventMissing || guestMissing || certMissing){
+        showGapWarningBanner(contactMissing && requestDateVal && amountRaw!=='' && paymentDateVal && reasonVal
+          ? 'Укажите, где диалог с человеком: номер телефона (+7…) или ссылку на соцсеть (t.me/…, vk.com/…, instagram.com/…) либо @ник в Telegram.'
+          : eventMissing
           ? (manualMode ? 'Напишите, за что возврат.' : 'Выберите мероприятие, за которое оформляется возврат.')
           : guestMissing
           ? 'Выберите, кому из гостей возвращаем.'
@@ -28182,6 +28511,7 @@
 
       const previousRefund = state.modal.refund;
       const updated = {
+        contact: contactVal,
         id: previousRefund.id,
         requestDate: requestDateVal,
         amount: parseInt(amountRaw),
@@ -45949,6 +46279,7 @@
             ${(canTransferGuests() && !g.refunded && !state.modal.isNew) ? `<button type="button" class="guest-move" data-gid="${g.id}" title="Перенести на другое мероприятие" style="background:none;border:1px solid var(--line-strong);border-radius:8px;cursor:pointer;font-size:13px;padding:3px 8px;flex-shrink:0;">↪</button>` : ''}
             <button type="button" class="guest-remove" data-gid="${g.id}" title="Удалить гостя" style="background:none;border:none;color:var(--danger);cursor:pointer;font-size:16px;line-height:1;flex-shrink:0;">✕</button>
           </div>
+          ${guestAuthorLineHtml(g)}
           ${showTuftShape ? `<div style="display:flex;gap:6px;align-items:center;margin-top:6px;flex-wrap:wrap;">
             <span style="font-size:11px;color:var(--ink-soft);font-family:var(--font-mono);">Коврик:</span>
             ${TUFT_SHAPES.map(([v,lbl])=>`<button type="button" class="guest-tuft-btn" data-gid="${g.id}" data-val="${v}" style="cursor:pointer;padding:4px 12px;border-radius:14px;font-size:12.5px;border:1px solid ${g.tuftShape===v?'var(--accent)':'var(--line-strong)'};background:${g.tuftShape===v?'var(--accent)':'var(--white)'};color:${g.tuftShape===v?'#fff':'var(--ink)'};">${lbl}</button>`).join('')}
@@ -46875,6 +47206,7 @@
         // служебные отметки (возврат, перенос) раньше терялись при пересохранении карточки — сохраняем как есть
         ...(g.refunded ? { refunded: true, refundRef: g.refundRef || '' } : {}),
         ...(g.movedFrom ? { movedFrom: g.movedFrom } : {}),
+        ...(g.addedBy ? { addedBy: g.addedBy, addedAt: g.addedAt || '' } : {}),
       }));
       const guestNameVal = guestListForSave.map(g=>g.name).filter(Boolean).join(', ');
       // обязательно только имя у гостя, который уже добавлен (пустая строка "гость без имени" — ошибка);
