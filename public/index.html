@@ -1105,6 +1105,15 @@
   .mday-ev{ position:absolute; left:6px; right:4px; background:var(--white); border:1px solid var(--line-strong); border-left:5px solid #75804F; border-radius:8px; padding:4px 8px; font-size:12.5px; overflow:hidden; cursor:pointer; box-shadow:0 2px 6px rgba(0,0,0,.06); z-index:1; }
   .mday-ev div{ font-size:11px; color:var(--ink-soft); } .mday-ev:hover{ border-color:var(--ink); }
   .mday-tmark{ position:absolute; right:-4px; transform:translateY(-50%); box-shadow:0 1px 4px rgba(0,0,0,.12); font-size:10.5px; background:#FFF1B8; border:1px solid #E9D98A; border-radius:6px; padding:0 5px; z-index:2; white-space:nowrap; max-width:62%; overflow:hidden; text-overflow:ellipsis; }
+  .atr-row{ display:flex; flex-wrap:wrap; gap:6px; align-items:center; background:var(--white); border:1px solid var(--line); border-radius:12px; padding:8px 10px; margin-bottom:6px; }
+  .atr-row .atr-text{ flex:1 1 260px; min-width:200px; } .atr-row select, .atr-row input{ font:inherit; font-size:13px; border:1px solid var(--line-strong); border-radius:8px; padding:5px 7px; background:#fff; }
+  .atr-x{ font-size:12.5px; color:var(--ink-soft); display:inline-flex; gap:4px; align-items:center; }
+  .atr-dows{ display:inline-flex; gap:2px; } .atr-dows label{ font-size:12px; border:1px solid var(--line-strong); border-radius:7px; padding:3px 6px; cursor:pointer; display:inline-flex; gap:3px; align-items:center; background:#fff; }
+  .mday-tblk{ position:absolute; left:6px; right:4px; border:1px dashed; border-left-width:5px; border-left-style:solid; border-radius:8px; padding:3px 8px; font-size:12px; overflow:hidden; cursor:pointer; z-index:2; box-shadow:0 2px 6px rgba(0,0,0,.06); line-height:1.3; }
+  .mday-tblk b{ font-weight:700; } .mday-tblk .w{ font-size:10.5px; opacity:.8; display:block; }
+  .mday-tblk.done{ background:#E6EED8 !important; border-color:#B9C99A !important; color:#4E5733 !important; } .mday-tblk.done .tx{ text-decoration:line-through; }
+  .mday-tblk.overdue{ background:#FBE3DC !important; border-color:#E2A08F !important; }
+  .mday-tblk:hover{ filter:brightness(.97); }
   .mday-tmark.done{ background:#E6EED8; border-color:#B9C99A; color:#4E5733; }
   .mday-out{ font-size:12px; color:var(--ink-soft); margin-top:8px; line-height:1.5; }
   .mday-task{ background:var(--white); border:1px solid var(--line); border-radius:12px; padding:8px 10px; margin-bottom:6px; }
@@ -4487,9 +4496,9 @@
     manager: ['certificates','calendar','reference','reference','planprogress','prep','marketing','book','host','analytics'],
     assistant: ['partners','calendar','adminshift','reference','certificates','book','cashbox','reference','prep','marketing','masters','host','analytics'],
     admin: ['calendar','adminshift','reference','prep','cashbox','book','procurement','certificates','masters','reference','marketing','host','analytics','salary'],
-    marketer: ['marketing','calendar','masters','reference','planprogress','analytics','certificates','host'],
+    marketer: ['marketing','adminshift','calendar','masters','reference','planprogress','analytics','certificates','host'],
     owner: ['calendar','summary','feedback','adminshift','reference','analytics','salary','book','cashbox','certificates','procurement','marketing','prep','reference','host','masters'],
-    smm: ['marketing','masters','reportsfeed','calendar','host'],
+    smm: ['marketing','adminshift','masters','reportsfeed','calendar','host'],
   };
   const DEFAULT_ROLE_CODES = { hostess:'1111', master:'2222', manager:'3333', marketer:'6666', smm:'7777', assistant:'4444', admin:'5555', owner:'0000' };
   // права: кто видит "Для менеджеров"/"Книгу" (менеджер, маркетолог и выше), кто видит "Аналитику" (ассистент/админ и выше), кто видит "Чистую прибыль" (только руководитель)
@@ -4568,7 +4577,7 @@
     if(view==='matreq') return !roleCanAccessProcurement(role);
     if(view==='reportsfeed') return true; // лента отчётов — для всех сотрудников (после входа)
     if(view==='partners') return roleCanSeePartners(role); // 🤝 партнёрка: ассистент ведёт, руководитель, менеджеры и маркетолог видят
-    if(view==='adminshift') return ['hostess','admin','owner','assistant','manager'].includes(role); // ✅ чек-листы админов и менеджеров
+    if(view==='adminshift') return ['hostess','admin','owner','assistant','manager','marketer','smm'].includes(role); // ✅ чек-листы админов и менеджеров
     if(view==='reference') return roleCanSeeReference(role);
     if(view==='planprogress') return roleCanSeePlanProgress(role);
     if(view==='print') return roleCanAccessPrint(role);
@@ -4877,6 +4886,10 @@
       const v = sct ? JSON.parse(sct.value) : null;
       state.seniorChecklistTpl = (v && Array.isArray(v.items)) ? v : null;
     }catch(e){ state.seniorChecklistTpl = null; }
+    for(const [k, sk] of [['assistant-checklist-template','assistantChecklistTpl'],['marketer-checklist-template','marketerChecklistTpl'],['smm-checklist-template','smmChecklistTpl']]){
+      try{ const r = await window.storage.get(k, true); const v = r ? JSON.parse(r.value) : null; state[sk] = (v && Array.isArray(v.items)) ? v : null; }catch(e){ state[sk] = null; }
+    }
+    try{ const atr = await window.storage.get('auto-task-rules', true); const v = atr ? JSON.parse(atr.value) : null; state.autoTaskRules = (v && Array.isArray(v.items)) ? v : { items: [] }; }catch(e){ state.autoTaskRules = { items: [] }; }
 
     // состав администраторов/менеджеров, изменённый руководителем в «Настройках доступа → Сотрудники»
     try{
@@ -4961,6 +4974,8 @@
       const hb = await window.storage.get('hostess-bonuses', true);
       state.hostessBonuses = hb ? JSON.parse(hb.value) : {};
     }catch(e){ state.hostessBonuses = {}; }
+    try{ const tks = await window.storage.get('tochka-statements', true); state.tochkaStatements = tks ? JSON.parse(tks.value) : {}; }catch(e){ state.tochkaStatements = {}; }
+    try{ const tkm = await window.storage.get('tochka-marks', true); state.tochkaMarks = tkm ? JSON.parse(tkm.value) : {}; }catch(e){ state.tochkaMarks = {}; }
 
     try{
       const ysm = await window.storage.get('year-summary-manual', true);
@@ -5246,6 +5261,8 @@
     state._dailyReportSnapshotsBaseline = JSON.parse(JSON.stringify(state.dailyReportSnapshots));
     state._netProfitManualBaseline = JSON.parse(JSON.stringify(state.netProfitManual));
     state._hostessBonusesBaseline = JSON.parse(JSON.stringify(state.hostessBonuses));
+    state._tochkaStatementsBaseline = JSON.parse(JSON.stringify(state.tochkaStatements||{}));
+    state._tochkaMarksBaseline = JSON.parse(JSON.stringify(state.tochkaMarks||{}));
     state._yearSummaryManualBaseline = JSON.parse(JSON.stringify(state.yearSummaryManual));
     state._auditLogBaseline = JSON.parse(JSON.stringify(state.auditLog));
     state._closedMonthsBaseline = state.closedMonths.slice();
@@ -6059,6 +6076,74 @@
     if(e.date <= todayStr() && ['confirmed','tentative','offsite'].includes(e.status||'confirmed') && eventKnownZeroGuests(e)) return { ...h, pay: 0, zeroGuests: true, basePay: h.pay };
     return h;
   }
+  // ===================== 🏅 ПРЕМИЯ СТАРШИХ МАСТЕРОВ (с декабря 2026) =====================
+  // 7 000 ₽ за месяц, если выполнено от 90%. Процент — среднее по критериям, где за месяц были данные:
+  //  1) отчёты по МК отправлены вовремя — до 12:00 следующего дня после МК (МК с 0 гостей не считаются);
+  //  2) задачи из чек-листа смены выполнены в срок (с запасом 15 минут; автоотчёты не считаются — они в п.1);
+  //  3) материалы в достатке и подсчитаны — добавим позже.
+  // Время отправки отчёта пишется в отчёт (sentAt) с 02.12.2026; у более старых отчётов время неизвестно — они не считаются.
+  const SMB_FROM = '2026-12';
+  const SMB_AMOUNT = 7000, SMB_PCT = 90;
+  function smbReportDeadline(e){ return new Date(addDaysIso(e.date, 1) + 'T12:00:00'); }
+  function seniorMasterBonus(ym, name){
+    const k = spKey(name), now = new Date();
+    const evs = (state.events||[]).filter(e=> e && e.date && e.date.startsWith(ym) && e.status !== 'cancelled' && (Number(e.guests)||0) > 0
+      && (spKey(e.host) === k || (e.additionalHosts||[]).some(h=> h && spKey(h.name) === k)));
+    const rep = { total:0, ok:0, late:[], unknown:0, pending:0 };
+    evs.forEach(e=>{
+      const dl = smbReportDeadline(e); const r = e.masterReport && typeof e.masterReport === 'object' && Object.keys(e.masterReport).length ? e.masterReport : null;
+      if(r && r.sentAt){ rep.total++; if(new Date(r.sentAt) <= dl) rep.ok++; else rep.late.push(e); return; }
+      if(r){ rep.unknown++; return; }
+      if(now <= dl){ rep.pending++; return; }
+      rep.total++; rep.late.push(e);
+    });
+    const tsk = { total:0, ok:0, bad:[] };
+    try{
+      Object.keys(state.masterShifts||{}).filter(ds=> ds.startsWith(ym)).forEach(ds=>{
+        const m = masterShiftMap(ds);
+        Object.keys(m).forEach(sl=>{ if(!m[sl].some(n=> spKey(n) === k)) return;
+          mdtAllTasks(ds, sl, name).forEach(t=>{
+            if(t.authorRole === 'auto') return;
+            const st = mdtStatus(t); if(st === 'open') return;
+            tsk.total++;
+            if(st === 'done' && (!t.doneAt || new Date(t.doneAt) <= new Date(mdtDue(t).getTime() + 15*60000))) tsk.ok++; else tsk.bad.push(t);
+          }); });
+      });
+    }catch(e){ console.warn('smb tasks', e); }
+    const parts = [];
+    if(rep.total) parts.push(rep.ok / rep.total * 100);
+    if(tsk.total) parts.push(tsk.ok / tsk.total * 100);
+    const pct = parts.length ? Math.round(parts.reduce((a,b)=> a+b, 0) / parts.length) : null;
+    const repPct = rep.total ? Math.round(rep.ok / rep.total * 100) : null, tskPct = tsk.total ? Math.round(tsk.ok / tsk.total * 100) : null;
+    return { name, ym, rep, tsk, repPct, tskPct, pct, earned: pct !== null && pct >= SMB_PCT, amount: (pct !== null && pct >= SMB_PCT) ? SMB_AMOUNT : 0 };
+  }
+  function seniorMastersForMonth(ym){
+    const names = new Set();
+    (state.hostsList||[]).forEach(n=>{ if(isSeniorMasterName(n)) names.add(n); });
+    return [...names].sort((a,b)=> a.localeCompare(b,'ru'));
+  }
+  function smbComment(b){
+    return `🏅 Премия старшего мастера: выполнено ${b.pct}% (нужно от ${SMB_PCT}%) — отчёты вовремя ${b.rep.total ? b.rep.ok + '/' + b.rep.total : 'нет данных'}, задачи в срок ${b.tsk.total ? b.tsk.ok + '/' + b.tsk.total : 'нет данных'}`;
+  }
+  function seniorMasterBonusHtml(ym){
+    if(ym < SMB_FROM) return '';
+    const list = seniorMastersForMonth(ym); if(!list.length) return '';
+    const rows = list.map(n=> seniorMasterBonus(ym, n));
+    const cell = (v)=> v === null ? '<span style="color:var(--ink-soft);">—</span>' : `<b style="color:${v >= SMB_PCT ? '#4E5733' : '#B4532A'};">${v}%</b>`;
+    return `<div class="analytics-section" style="margin-top:12px;">
+      <h4 style="margin-top:0;">🏅 Премия старших мастеров · ${MONTHS[Number(ym.slice(5,7))-1]} ${ym.slice(0,4)}</h4>
+      <div style="font-size:12px;color:var(--ink-soft);line-height:1.5;margin-bottom:8px;">${formatMoney(SMB_AMOUNT)} за месяц, если выполнено от ${SMB_PCT}%. Процент — среднее по критериям: ① отчёты по МК до 12:00 следующего дня; ② задачи из чек-листа смены в срок; ③ материалы в достатке и подсчитаны — подключим позже. Премия начисляется в зарплату за вторую половину месяца.</div>
+      <div style="overflow-x:auto;"><table class="ms-table"><tr><th style="text-align:left;">Старший мастер</th><th>① Отчёты вовремя</th><th>② Задачи в срок</th><th>Итого</th><th>Премия</th></tr>
+      ${rows.map(b=> `<tr><td style="text-align:left;"><b>${escapeHtml(b.name)}</b></td>
+        <td>${cell(b.repPct)}<div class="sub">${b.rep.ok}/${b.rep.total}${b.rep.pending ? ' · ждём ' + b.rep.pending : ''}${b.rep.unknown ? ' · без времени ' + b.rep.unknown : ''}</div></td>
+        <td>${cell(b.tskPct)}<div class="sub">${b.tsk.ok}/${b.tsk.total}</div></td>
+        <td>${cell(b.pct)}</td>
+        <td>${b.earned ? `<b style="color:#4E5733;">${formatMoney(SMB_AMOUNT)}</b>` : (b.pct === null ? '—' : '<span style="color:#B4532A;">0 ₽</span>')}</td></tr>
+        ${(b.rep.late.length || b.tsk.bad.length) ? `<tr><td colspan="5" style="text-align:left;white-space:normal;font-size:11.5px;color:var(--ink-soft);">${b.rep.late.length ? '⏰ Отчёт позже срока или нет: ' + b.rep.late.slice(0,8).map(e=> escapeHtml(e.date.slice(8,10) + '.' + e.date.slice(5,7) + ' «' + (e.title||'МК') + '»')).join(', ') + (b.rep.late.length > 8 ? ' и ещё ' + (b.rep.late.length - 8) : '') : ''}${b.rep.late.length && b.tsk.bad.length ? '<br>' : ''}${b.tsk.bad.length ? '📋 Задачи не в срок: ' + b.tsk.bad.slice(0,8).map(t=> escapeHtml(t.ds.slice(8,10) + '.' + t.ds.slice(5,7) + ' ' + String(t.text).slice(0,40))).join('; ') + (b.tsk.bad.length > 8 ? ' и ещё ' + (b.tsk.bad.length - 8) : '') : ''}</td></tr>` : ''}`).join('')}
+      </table></div>
+      <div style="font-size:11px;color:var(--ink-soft);margin-top:6px;">«без времени» — отчёты, отправленные до 02.12.2026: тогда время отправки ещё не записывалось, в процент они не входят.</div>
+    </div>`;
+  }
   function computeMasterPkgPay(ym){
     const rows = [];
     if(!ym || ym < MASTER_PKG_FROM.slice(0,7)) return rows;
@@ -6080,7 +6165,10 @@
         row.future = Math.round(def.salary * (cnt.f1 + cnt.f2) / plan);
       } else { row.price = 0; row.oklad1 = 0; row.oklad2 = 0; row.future = 0; }
       const b1 = def ? masterPkgBonusFor(row.score1) : null, b2 = def ? masterPkgBonusFor(row.score2) : null;
-      row.bonus1 = Math.round((b1||0)/2); row.bonus2 = Math.round((b2||0)/2); row.bonusMonth = row.bonus1 + row.bonus2;
+      row.bonus1 = Math.round((b1||0)/2); row.bonus2 = Math.round((b2||0)/2);
+      // у старших мастеров с декабря 2026 — своя премия (см. seniorMasterBonus), премия по чек-листу пакета не начисляется
+      if(ym >= SMB_FROM && isSeniorMasterName(name)){ row.bonus1 = 0; row.bonus2 = 0; row.seniorBonus = true; }
+      row.bonusMonth = row.bonus1 + row.bonus2;
       rows.push(row);
     });
     return rows;
@@ -6115,6 +6203,7 @@
         if(r.bonus2) out.push({ id: 'vpay:bonus:'+ym+':'+r.name+':h2', virtual: true, vkind: 'bonus', masterName: r.name, date: ymLastDay(ym), amount: r.bonus2,
           comment: `⭐ Премия по чек-листу за 16–конец: ${r.score2} из ${MASTER_CHECKLIST_MAX} — ${masterPkgBonusLabel(r.score2)}` });
       });
+      if(ym >= SMB_FROM){ try{ seniorMastersForMonth(ym).forEach(n=>{ const b = seniorMasterBonus(ym, n); if(b.amount) out.push({ id: 'vpay:smb:'+ym+':'+n, virtual: true, vkind: 'bonus', masterName: n, date: ymLastDay(ym), amount: b.amount, comment: smbComment(b) }); }); }catch(e){ console.warn('smb', e); } }
       const cm = (alloc.byMonth||{})[ym];
       if(cm && cm.amount > 0) out.push({ id: 'vpay:cer:'+ym, virtual: true, vkind: 'ceramics', cerPay: true, masterName: CERAMICS_PAYEE, date: ymLastDay(ym), amount: cm.amount,
         comment: `🏺 Керамика за ${mName}: ${cm.items} изд. (${ceramicsPartsText(cm.parts)}) — выплата ${ceramicsPayDateText(ym)} одной суммой` });
@@ -7026,6 +7115,8 @@
     'daily-report-snapshots': ()=>saveDailyReportSnapshots(),
     'net-profit-manual': ()=>saveNetProfitManual(),
     'hostess-bonuses': ()=>saveHostessBonuses(),
+    'tochka-statements': ()=>saveTochkaStatements(),
+    'tochka-marks': ()=>saveTochkaMarks(),
     'year-summary-manual': ()=>saveYearSummaryManual(),
     'closed-months': ()=>saveClosedMonths(),
     'marketing-spend': ()=>saveMarketingSpend(),
@@ -17293,22 +17384,45 @@
   const LY_NEXT_FROM_DAY = 16;
   function lyDateOf(D){ const [y,m,d] = D.split('-').map(Number); const dim = new Date(y-1, m, 0).getDate(); return (y-1) + '-' + pad(m) + '-' + pad(Math.min(d, dim)); }
   function lyNextYm(ym){ const [y,m] = ym.split('-').map(Number); const d = new Date(y, m, 1); return d.getFullYear() + '-' + pad(d.getMonth()+1); }
+  // конверсия месяца «на конец дня D»: заявки месяца, пришедшие по D включительно, и сколько из них было продано к концу D
+  // (продажи, сделанные позже, в прошедший день уже не попадают — иначе цифра за прошлые дни «росла» бы)
+  function lyConvAsOf(D){
+    const ym = D.slice(0,7);
+    const leads = (state.leads||[]).filter(l=> l.requestDate && l.requestDate.startsWith(ym) && l.requestDate <= D);
+    if(!leads.length) return null;
+    const sold = leads.filter(l=>{ if(!l.sold) return false; const d = leadSaleDay(l); return !d || d <= D; }).length;
+    return Math.round(sold / leads.length * 1000) / 10;
+  }
   function lyCompare(D){
+    const today = todayStr();
+    const isPast = D < today;
     const showNext = Number(D.slice(8,10)) >= LY_NEXT_FROM_DAY;
-    const r = computeDailyReport(D);
-    const nextYm = lyNextYm(D.slice(0,7));
-    let nextRev = null; if(showNext){ try{ nextRev = computeDailyReportLive(nextYm + '-01').revenueForecastMonth; }catch(e){} }
-    const lyD = lyDateOf(D); const ly = (state.historyDaily||[]).find(h=> h.date === lyD) || null;
+    const r = computeDailyReportLive(D);
+    const snap = (state.dailyReportSnapshots && state.dailyReportSnapshots[D]) || null;
     const num = v=> (v!==undefined && v!==null && v!=='' && !isNaN(v)) ? Number(v) : null;
+    const nextYm = lyNextYm(D.slice(0,7));
+    // прошедший день — только то, что было зафиксировано в тот день; сегодня — живые цифры
+    let curRev, curNext = null, revNote = '', nextNote = '';
+    if(isPast){
+      curRev = snap ? num(snap.revenueForecastMonth) : null; if(curRev === null) revNote = 'в тот день не сохранялось';
+      if(showNext){ curNext = snap ? num(snap.revForecastNext) : null; if(curNext === null) nextNote = 'в тот день не сохранялось'; }
+    } else {
+      curRev = r.revenueForecastMonth;
+      if(showNext){ try{ curNext = computeDailyReportLive(nextYm + '-01').revenueForecastMonth; }catch(e){} }
+    }
+    const curLeads = isPast && snap && num(snap.lyLeadsDay) !== null ? num(snap.lyLeadsDay) : r.leadsTodayCount;
+    const curMtd = isPast && snap && num(snap.lyLeadsMtd) !== null ? num(snap.lyLeadsMtd) : r.leadsMTDCount;
+    const curConv = isPast && snap && num(snap.lyConvMonth) !== null ? num(snap.lyConvMonth) : lyConvAsOf(D);
+    const lyD = lyDateOf(D); const ly = (state.historyDaily||[]).find(h=> h.date === lyD) || null;
     let lyMtd = ly ? num(ly.leadsMtd) : null, mtdSum = false;
     if(lyMtd === null){ const rows = (state.historyDaily||[]).filter(h=> h.date && h.date.startsWith(lyD.slice(0,7)) && h.date <= lyD && num(h.leadsCount) !== null);
       if(rows.length){ lyMtd = rows.reduce((a,h)=> a + num(h.leadsCount), 0); mtdSum = true; } }
-    return { D, lyD, ly, showNext, nextYm, rows: [
-      { k:'rev', label: 'Прогноз выручки — ' + MONTHS[Number(D.slice(5,7))-1], cur: r.revenueForecastMonth, prev: ly ? num(ly.revForecastMonth) : null, money:true },
-      ...(showNext ? [{ k:'next', label: 'Прогноз выручки — ' + MONTHS[Number(nextYm.slice(5,7))-1], cur: nextRev, prev: ly ? num(ly.revForecastNext) : null, money:true }] : []),
-      { k:'leads', label: 'Заявок за день', cur: r.leadsTodayCount, prev: ly ? num(ly.leadsCount) : null },
-      { k:'mtd', label: 'Заявок с начала месяца', cur: r.leadsMTDCount, prev: lyMtd, note: mtdSum ? 'сумма внесённых дней' : '' },
-      { k:'conv', label: 'Конверсия за месяц', cur: r.convMonthPct, prev: ly ? num(ly.convMonth) : null, pct:true },
+    return { D, lyD, ly, showNext, nextYm, isPast, rows: [
+      { k:'rev', label: 'Прогноз выручки — ' + MONTHS[Number(D.slice(5,7))-1], cur: curRev, prev: ly ? num(ly.revForecastMonth) : null, money:true, curNote: revNote },
+      ...(showNext ? [{ k:'next', label: 'Прогноз выручки — ' + MONTHS[Number(nextYm.slice(5,7))-1], cur: curNext, prev: ly ? num(ly.revForecastNext) : null, money:true, curNote: nextNote }] : []),
+      { k:'leads', label: 'Заявок за день', cur: curLeads, prev: ly ? num(ly.leadsCount) : null },
+      { k:'mtd', label: 'Заявок с начала месяца', cur: curMtd, prev: lyMtd, note: mtdSum ? 'сумма внесённых дней' : '' },
+      { k:'conv', label: 'Конверсия за месяц', cur: curConv, prev: ly ? num(ly.convMonth) : null, pct:true },
     ] };
   }
   function lyCompareHtml(D){
@@ -17338,10 +17452,10 @@
         <button class="btn ${missing ? 'btn-primary' : 'btn-ghost'}" id="ly-edit">${C.ly ? '✍️ Изменить данные прошлого года' : '✍️ Внести данные прошлого года'}</button></div>
       ${missing && evening ? '<div class="lyc-rem">Вечер — внесите цифры за этот день прошлого года по записям, чтобы сравнение было полным.</div>' : ''}
       <table class="lyc-t"><tr><th></th><th>${D.slice(0,4)}</th><th>${C.lyD.slice(0,4)}</th><th>Разница</th></tr>
-        ${C.rows.map(r=> `<tr><td>${escapeHtml(r.label)}${r.note ? `<div class="lyc-note">${escapeHtml(r.note)}</div>` : ''}</td><td><b>${fmtV(r, r.cur)}</b></td><td>${fmtV(r, r.prev)}</td><td>${diff(r)}</td></tr>`).join('')}
+        ${C.rows.map(r=> `<tr><td>${escapeHtml(r.label)}${r.note ? `<div class="lyc-note">${escapeHtml(r.note)}</div>` : ''}</td><td><b>${fmtV(r, r.cur)}</b>${r.curNote ? `<div class="lyc-note">${escapeHtml(r.curNote)}</div>` : ''}</td><td>${fmtV(r, r.prev)}</td><td>${diff(r)}</td></tr>`).join('')}
       </table>
       ${form}
-      <div class="lyc-f">Этот год — как в «Отчёте дня»: прогноз выручки = проведённые и забронированные мероприятия месяца, сертификаты и изделия; у прошедших дней — цифры, зафиксированные в тот день. Прогноз на следующий месяц появляется с ${LY_NEXT_FROM_DAY}-го числа.</div>
+      <div class="lyc-f">${C.isPast ? '🔒 Прошедший день: показаны цифры на конец того дня — они больше не меняются, даже если потом появятся новые брони и продажи. ' : '⏳ Сегодняшний день ещё идёт — цифры этого года растут до вечера, потом фиксируются. '}Прогноз выручки = проведённые и забронированные мероприятия месяца, сертификаты и изделия. Конверсия — заявки месяца по этот день и сколько из них было продано к концу дня. Прогноз на следующий месяц появляется с ${LY_NEXT_FROM_DAY}-го числа.</div>
     </div>`;
   }
   function attachLyCompareEvents(){
@@ -24520,13 +24634,16 @@
     if(hideTotals && state.bookView === 'book-analytics') state.bookView = 'incomes';
     if(state.bookView === 'reconcile' && !['owner','assistant'].includes(state.currentRole)) state.bookView = 'incomes';
     if(state.bookView === 'dayclose' && !DAYCLOSE_ROLES.includes(state.currentRole)) state.bookView = 'incomes';
+    if(state.bookView === 'tochka' && !tkCanSee()) state.bookView = 'incomes';
+    if(state.bookView === 'tochka' && state.bookMode === 'year') state.bookMode = 'month';
     const subTabsHtml = `
       <div class="cert-subtabs">
-        <button data-bookview="incomes" class="${state.bookView!=='expenses'&&state.bookView!=='book-analytics'&&state.bookView!=='reconcile'&&state.bookView!=='dayclose'?'active':''}">Доходы</button>
+        <button data-bookview="incomes" class="${state.bookView!=='expenses'&&state.bookView!=='book-analytics'&&state.bookView!=='reconcile'&&state.bookView!=='dayclose'&&state.bookView!=='tochka'?'active':''}">Доходы</button>
         <button data-bookview="expenses" class="${state.bookView==='expenses'?'active':''}">Расходы</button>
         ${controlSeesAll() ? (()=>{ let n = 0; try{ n = controlVisibleFlags().filter(x=> ['del','retro','debt','nolink'].includes(x.kind)).length; }catch(e){} return `<button type="button" id="btn-book-control" style="${n?'color:#9B2C1F;font-weight:700;':''}">🚩 Контроль${n ? ' (' + n + ')' : ''}</button>`; })() : ''}
         ${!hideTotals ? `<button data-bookview="book-analytics" class="${state.bookView==='book-analytics'?'active':''}">Аналитика</button>` : ''}
         ${['owner','assistant'].includes(state.currentRole) ? `<button data-bookview="reconcile" class="${state.bookView==='reconcile'?'active':''}">🔎 Сверка</button>` : ''}
+        ${tkCanSee() ? `<button data-bookview="tochka" class="${state.bookView==='tochka'?'active':''}">🏦 Сверка с Точкой</button>` : ''}
         ${DAYCLOSE_ROLES.includes(state.currentRole) ? (()=>{ const n = unclosedDays().length; return `<button data-bookview="dayclose" class="${state.bookView==='dayclose'?'active':''}">✅ Закрытие дня${n ? ` <span style="background:var(--danger);color:#fff;border-radius:9px;padding:0 6px;font-size:11px;">${n}</span>` : ''}</button>`; })() : ''}
       </div>
     `;
@@ -24555,6 +24672,9 @@
     }
     if(state.bookView === 'reconcile'){
       return subTabsHtml + navHtml + renderReconcileView();
+    }
+    if(state.bookView === 'tochka'){
+      return subTabsHtml + navHtml.replace(/<button class="today-btn" id="book-mode-toggle">[^<]*<\/button>/, '') + renderTochkaView();
     }
     if(state.bookView === 'dayclose'){
       return subTabsHtml + renderDayCloseView();
@@ -26007,6 +26127,585 @@
       };
     });
   }
+
+  // =====================================================================================================
+  // «Книга → 🏦 Точка»: сверка выписки Точка Банка с «Книгой» прямо во вкладке, с исправлением на месте.
+  // Выписка (Excel / CSV / 1С-txt) сохраняется по месяцам в 'tochka-statements', отметки «не учитывать» /
+  // «разница — комиссия, ок» — в 'tochka-marks'. Сверка пересчитывается при каждой отрисовке, поэтому
+  // исправленная строка сразу исчезает из списка расхождений.
+  // =====================================================================================================
+  const TK_ROLES = ['owner','assistant'];
+  function tkCanSee(){ return TK_ROLES.includes(state.currentRole) && !bookTotalsHidden(state.currentRole); }
+  function tkHash(s){ s = String(s||''); let h = 0; for(let i=0;i<s.length;i++){ h = ((h<<5) - h + s.charCodeAt(i)) | 0; } return (h>>>0).toString(36); }
+  function tkMoney(n){ const v = Math.round(Number(n)*100)/100; return Number.isInteger(v) ? formatMoney(v) : (v.toLocaleString('ru-RU',{minimumFractionDigits:2, maximumFractionDigits:2}) + ' ₽'); }
+  function tkD(d){ return d ? d.slice(8,10) + '.' + d.slice(5,7) : '—'; }
+  function tkMonthLocked(dateStr){ return state.currentRole !== 'owner' && !!dateStr && !!state.closedMonths && state.closedMonths.includes(dateStr.slice(0,7)); }
+  async function saveTochkaStatements(){
+    await saveMapMerged('tochka-statements', state.tochkaStatements, state._tochkaStatementsBaseline, (fm)=>{ state.tochkaStatements = fm; state._tochkaStatementsBaseline = JSON.parse(JSON.stringify(fm)); });
+  }
+  async function saveTochkaMarks(){
+    await saveMapMerged('tochka-marks', state.tochkaMarks, state._tochkaMarksBaseline, (fm)=>{ state.tochkaMarks = fm; state._tochkaMarksBaseline = JSON.parse(JSON.stringify(fm)); });
+  }
+
+  // ---------- чтение файла выписки ----------
+  function tkDecode(buf){
+    try{ return new TextDecoder('utf-8', { fatal:true }).decode(buf); }
+    catch(e){ try{ return new TextDecoder('windows-1251').decode(buf); }catch(e2){ return new TextDecoder().decode(buf); } }
+  }
+  function tkParseCsv(text){
+    text = text.replace(/^﻿/, '');
+    const lines = text.split(/\r\n|\n|\r/).filter(l=> l.trim() !== '');
+    const sample = lines.slice(0, 40);
+    const cnt = d=> sample.reduce((t,l)=> t + (l.split(d).length - 1), 0);
+    const delim = [';', '\t', ','].sort((a,b)=> cnt(b) - cnt(a))[0];
+    const parseLine = (line)=>{
+      const out = []; let cur = '', q = false;
+      for(let i=0;i<line.length;i++){
+        const ch = line[i];
+        if(q){ if(ch === '"'){ if(line[i+1] === '"'){ cur += '"'; i++; } else q = false; } else cur += ch; }
+        else if(ch === '"') q = true;
+        else if(ch === delim){ out.push(cur); cur = ''; }
+        else cur += ch;
+      }
+      out.push(cur);
+      return out.map(c=> c.trim());
+    };
+    return lines.map(parseLine);
+  }
+  function tkParse1C(text){
+    const lines = text.split(/\r\n|\n|\r/);
+    let acc = ''; const docs = []; let cur = null;
+    for(const ln of lines){
+      if(/^СекцияДокумент/.test(ln)){ cur = {}; continue; }
+      if(/^КонецДокумента/.test(ln)){ if(cur) docs.push(cur); cur = null; continue; }
+      const i = ln.indexOf('='); if(i < 0) continue;
+      const k = ln.slice(0,i).trim(), v = ln.slice(i+1).trim();
+      if(cur) cur[k] = v; else if(k === 'РасчСчет' && !acc) acc = v;
+    }
+    return docs.map(d=>{
+      const amt = parseFlexibleAmount(d['Сумма']);
+      const incoming = acc ? (d['ПолучательСчет'] === acc) : !!d['ДатаПоступило'];
+      const date = parseFlexibleDate(incoming ? (d['ДатаПоступило'] || d['Дата']) : (d['ДатаСписано'] || d['Дата']));
+      const cp = incoming ? (d['Плательщик1'] || d['Плательщик'] || '') : (d['Получатель1'] || d['Получатель'] || '');
+      return { date, amount: incoming ? amt : -amt, cp, desc: d['НазначениеПлатежа'] || '', doc: d['Номер'] || '' };
+    }).filter(r=> r.date && isFinite(r.amount) && r.amount !== 0);
+  }
+  function tkCellDate(v){
+    if(v instanceof Date && !isNaN(v)){ const d = new Date(v.getTime() + 60000); return fmtDate(d); }
+    if(typeof v === 'number' && v > 20000 && v < 80000){ const d = new Date(Math.round((v - 25569) * 86400000)); return d.getUTCFullYear() + '-' + pad(d.getUTCMonth()+1) + '-' + pad(d.getUTCDate()); }
+    const s = String(v||'').trim();
+    const m2 = s.match(/^(\d{2})\.(\d{2})\.(\d{2})(?!\d)/);
+    if(m2) return '20' + m2[3] + '-' + m2[2] + '-' + m2[1];
+    return parseFlexibleDate(s);
+  }
+  function tkNum(v){ if(typeof v === 'number') return v; const n = parseFlexibleAmount(v); return isNaN(n) ? 0 : n; }
+  // ищем строку заголовков и колонки сами; если не вышло — пользователь выберет колонки вручную
+  function tkDetectTable(rows){
+    for(let hi=0; hi<Math.min(rows.length, 40); hi++){
+      const H = (rows[hi]||[]).map(x=> String(x==null?'':x).trim().toLowerCase());
+      if(H.filter(Boolean).length < 2) continue;
+      const f = (re, not)=> H.findIndex(h=> h && re.test(h) && !(not && not.test(h)));
+      const map = {
+        date: f(/дата/),
+        credit: f(/поступ|приход|кредит|зачисл/),
+        debit: f(/списан|расход|дебет/),
+        amount: f(/^сумма|сумма операц|сумма в валют|^amount/, /поступ|приход|кредит|списан|расход|дебет|комисс/),
+        cp: f(/контрагент|плательщик|получатель|наименование/, /инн|счет|счёт|банк|бик/),
+        desc: f(/назначени|описани|комментар/),
+        doc: f(/номер док|№ док|^№|^номер$/),
+        dir: f(/направлен|тип операц|^тип$|вид операц/),
+      };
+      if(map.credit >= 0 && map.credit === map.debit) map.debit = -1;
+      if(map.date >= 0 && (map.amount >= 0 || map.credit >= 0)) return { hi, map };
+    }
+    return null;
+  }
+  function tkRowsFromTable(rows, hi, map){
+    const out = [];
+    for(let i=hi+1; i<rows.length; i++){
+      const r = rows[i] || [];
+      const date = tkCellDate(r[map.date]); if(!date) continue;
+      let amount = 0;
+      if(map.credit >= 0 && map.debit >= 0){
+        const c = Math.abs(tkNum(r[map.credit])), d = Math.abs(tkNum(r[map.debit]));
+        amount = c > 0 ? c : (d > 0 ? -d : 0);
+      } else if(map.credit >= 0 && map.amount < 0){
+        amount = tkNum(r[map.credit]);
+      } else {
+        amount = tkNum(r[map.amount]);
+      }
+      if(map.dir >= 0){
+        const dv = String(r[map.dir]||'');
+        if(/спис|расход|дебет|исход/i.test(dv)) amount = -Math.abs(amount);
+        else if(/поступ|приход|зачисл|входящ|кредит/i.test(dv)) amount = Math.abs(amount);
+      }
+      if(!amount || !isFinite(amount)) continue;
+      out.push({ date, amount: Math.round(amount*100)/100,
+        cp: map.cp >= 0 ? String(r[map.cp]||'').trim() : '',
+        desc: map.desc >= 0 ? String(r[map.desc]||'').trim() : '',
+        doc: map.doc >= 0 ? String(r[map.doc]||'').trim() : '' });
+    }
+    return out;
+  }
+  function tkKeyRows(rows){
+    const seen = {};
+    return rows.map(r=>{
+      const base = 'b:' + r.date + '|' + r.amount + '|' + tkHash((r.doc||'') + '|' + (r.cp||'') + '|' + (r.desc||''));
+      seen[base] = (seen[base]||0) + 1;
+      return { k: base + (seen[base] > 1 ? '#' + seen[base] : ''), date: r.date, amount: r.amount, cp: String(r.cp||'').slice(0,120), desc: String(r.desc||'').slice(0,300), doc: String(r.doc||'').slice(0,30) };
+    });
+  }
+  async function tkHandleFile(file){
+    const up = { fileName: file.name || 'выписка', error: '', rows: null, table: null, hi: 0, map: null, manual: false };
+    try{
+      const buf = await file.arrayBuffer();
+      if(/\.(xlsx|xls)$/i.test(up.fileName)){
+        const XLSX = await cpLoadXlsxLib();
+        const wb = XLSX.read(buf, { type:'array', cellDates:true });
+        up.table = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header:1, raw:true, defval:'' });
+      } else {
+        const text = tkDecode(buf);
+        if(/^\s*1CClientBankExchange/.test(text)) up.rows = tkKeyRows(tkParse1C(text));
+        else up.table = tkParseCsv(text);
+      }
+      if(up.table){
+        const det = tkDetectTable(up.table);
+        if(det){ up.hi = det.hi; up.map = det.map; up.rows = tkKeyRows(tkRowsFromTable(up.table, det.hi, det.map)); }
+        else { up.manual = true; up.hi = Math.max(0, up.table.findIndex(r=> (r||[]).filter(x=> String(x).trim()).length >= 3)); up.map = { date:-1, credit:-1, debit:-1, amount:-1, cp:-1, desc:-1, doc:-1, dir:-1 }; up.rows = []; }
+      }
+      if(up.rows && !up.rows.length && !up.manual) up.error = 'В файле не нашлось ни одной операции с датой и суммой. Проверьте колонки.';
+    }catch(e){ console.error(e); up.error = 'Не удалось прочитать файл. Подойдёт выписка из Точки в Excel (.xlsx), CSV или 1С (.txt).'; }
+    state.tkUpload = up;
+    render();
+  }
+  async function tkSaveUpload(){
+    const up = state.tkUpload; if(!up || !up.rows || !up.rows.length) return;
+    const dates = up.rows.map(r=> r.date).sort();
+    const minD = dates[0], maxD = dates[dates.length-1];
+    if(!state.tochkaStatements) state.tochkaStatements = {};
+    const byYm = {};
+    up.rows.forEach(r=>{ (byYm[r.date.slice(0,7)] = byYm[r.date.slice(0,7)] || []).push(r); });
+    const who = (()=>{ try{ return feedWho(); }catch(e){ return ''; } })();
+    Object.keys(byYm).forEach(ym=>{
+      const prev = state.tochkaStatements[ym];
+      // строки старой выписки вне периода нового файла сохраняем (например, сначала грузили 1–15, теперь 16–30)
+      const keep = prev && Array.isArray(prev.rows) ? prev.rows.filter(r=> r.date < minD || r.date > maxD) : [];
+      const rows = keep.concat(byYm[ym]).sort((a,b)=> a.date.localeCompare(b.date));
+      state.tochkaStatements[ym] = { fileName: up.fileName, at: new Date().toISOString(), by: who, rows };
+    });
+    await saveTochkaStatements();
+    // комиссии банка — как и раньше, одной записью «Комиссии банка» на месяц
+    const feeRows = up.rows.filter(r=> r.amount < 0 && isBankFeeDesc(r.desc)).map(r=> ({ date: r.date, amount: Math.abs(r.amount), desc: r.desc }));
+    if(feeRows.length){ try{ await upsertBankFeeExpenses(feeRows); }catch(e){ console.warn('bank fees', e); } }
+    const mainYm = Object.keys(byYm).sort((a,b)=> byYm[b].length - byYm[a].length)[0];
+    const [y,m] = mainYm.split('-').map(Number);
+    state.bookCursor = new Date(y, m-1, 1); state.bookMode = 'month';
+    recordAction('Загружена выписка Точки', up.fileName + ' · ' + up.rows.length + ' ' + pluralRu(up.rows.length,'операция','операции','операций') + ' · ' + formatDateText(minD) + ' — ' + formatDateText(maxD), { cat:'money' });
+    state.tkUpload = null;
+    render();
+  }
+
+  // ---------- разбор строки выписки ----------
+  function tkIsAcq(desc){ return /эквайр|реестр|терминал|операци\w* с (?:банковск\w+ )?карт|возмещени|\bpos\b|торгов\w* точк/i.test(String(desc||'')); }
+  function tkCommission(desc){
+    const m = String(desc||'').match(/комисс\w*[^\d]{0,30}?(\d[\d\s ]*(?:[.,]\d{1,2})?)/i);
+    if(!m) return 0;
+    const n = parseFlexibleAmount(m[1]); return isFinite(n) && n > 0 ? n : 0;
+  }
+  function tkRegDate(desc){
+    const m = String(desc||'').match(/(?:\bза\b|реестр\w*[^\d]{0,25}?от|\bот\b)\s*(\d{2})\.(\d{2})\.(\d{2,4})/i);
+    if(!m) return '';
+    const y = m[3].length === 2 ? '20' + m[3] : m[3];
+    return y + '-' + m[2] + '-' + m[1];
+  }
+  function tkIsYclients(r){ return /yclients|юклайн|юклиент|ю\s*клиент|ю-клиент/i.test((r.cp||'') + ' ' + (r.desc||'')); }
+
+  // ---------- сама сверка ----------
+  function tkCompute(ym){
+    const st = state.tochkaStatements || {};
+    const marks = state.tochkaMarks || {};
+    const [y,m] = ym.split('-').map(Number);
+    const mStart = ym + '-01', mEnd = fmtDate(new Date(y, m, 0));
+    const nextYm = fmtDate(new Date(y, m, 1)).slice(0,7), prevYm = fmtDate(new Date(y, m-2, 1)).slice(0,7);
+    const curSt = st[ym];
+    if(!curSt || !Array.isArray(curSt.rows) || !curSt.rows.length) return null;
+    const hasNext = !!(st[nextYm] && st[nextYm].rows && st[nextYm].rows.length);
+    const own = d=> d >= mStart && d <= mEnd;
+    const bankAll = [
+      ...((st[prevYm] && st[prevYm].rows) || []).filter(r=> r.date >= shiftDateStr(mStart,-3)),
+      ...curSt.rows,
+      ...((st[nextYm] && st[nextYm].rows) || []).filter(r=> r.date <= shiftDateStr(mEnd,6)),
+    ];
+    const fees = [], credits = [], debits = [], ignored = [];
+    bankAll.forEach(r0=>{
+      const r = { ...r0, own: own(r0.date) };
+      const mk = marks[r.k];
+      if(r.amount < 0 && isBankFeeDesc(r.desc)){ if(r.own) fees.push(r); return; }
+      if(mk && mk.kind === 'ignore'){ if(r.own) ignored.push({ side:'bank', r, mk }); return; }
+      if(r.amount > 0){ const com = tkCommission(r.desc); r.net = r.amount; r.com = com; r.gross = Math.round((r.amount + com)*100)/100; r.acq = tkIsAcq(r.desc); credits.push(r); }
+      else { r.abs = Math.abs(r.amount); debits.push(r); }
+    });
+    const wFrom = shiftDateStr(mStart,-7), wTo = shiftDateStr(mEnd,3);
+    const incPool = (state.incomes||[]).filter(i=> i.account === 'Точка' && i.date && i.date >= wFrom && i.date <= wTo && !i.safeTransfer && i.operation !== 'Перемещение' && Number(i.amount) > 0);
+    const expPool = (state.expenses||[]).filter(x=> (x.source||'') === 'Точка' && x.date && x.date >= wFrom && x.date <= wTo && !x.safeTransfer && !x.autoBankFee && !String(x.id||'').startsWith('bankfee-') && Number(x.amount) > 0);
+    const incIgnored = new Set(), expIgnored = new Set();
+    incPool.forEach(i=>{ const mk = marks['i:'+i.id]; if(mk && mk.kind === 'ignore'){ incIgnored.add(i.id); if(own(i.date)) ignored.push({ side:'inc', i, mk }); } });
+    expPool.forEach(x=>{ const mk = marks['e:'+x.id]; if(mk && mk.kind === 'ignore'){ expIgnored.add(x.id); if(own(x.date)) ignored.push({ side:'exp', x, mk }); } });
+    const usedInc = new Set(incIgnored), usedExp = new Set(expIgnored), usedBank = new Set();
+    const amt = o=> Number(o.amount) || 0;
+    const lag = (bankDate, bookDate)=> dateDiffDays(bankDate, bookDate); // > 0 — банк позже записи
+    const matched = [], groups = [], diffs = [];
+
+    // 0) пары, которые уже подтвердили вручную («разница — это комиссия, всё верно»)
+    credits.forEach(r=>{ const mk = marks[r.k]; if(mk && mk.kind === 'ok' && mk.incId && !usedInc.has(mk.incId)){ const i = incPool.find(x=> x.id === mk.incId); if(i){ usedInc.add(i.id); usedBank.add(r.k); matched.push({ dir:'in', r, books:[i], okMark:true }); } } });
+    debits.forEach(r=>{ const mk = marks[r.k]; if(mk && mk.kind === 'ok' && mk.expId && !usedExp.has(mk.expId)){ const x = expPool.find(z=> z.id === mk.expId); if(x){ usedExp.add(x.id); usedBank.add(r.k); matched.push({ dir:'out', r, books:[x], okMark:true }); } } });
+
+    // 1) одна операция банка = одна запись Книги. Идём проходами по задержке зачисления: сначала день в день,
+    //    потом эквайринг (сумма оплат за день одной строкой), потом +1…+5 дней — так оплаты соседних дней не «перехватывают» друг друга
+    const passExact = (lagWanted)=>{
+      credits.slice().sort((a,b)=> a.date.localeCompare(b.date)).forEach(r=>{
+        if(usedBank.has(r.k)) return;
+        const c = incPool.find(i=> !usedInc.has(i.id) && lag(r.date, i.date) === lagWanted && (Math.abs(amt(i) - r.net) < 1 || (r.com > 0 && Math.abs(amt(i) - r.gross) < 1)));
+        if(c){ usedInc.add(c.id); usedBank.add(r.k); matched.push({ dir:'in', r, books:[c] }); }
+      });
+      debits.slice().sort((a,b)=> a.date.localeCompare(b.date)).forEach(r=>{
+        if(usedBank.has(r.k)) return;
+        const c = expPool.find(x=> !usedExp.has(x.id) && lag(r.date, x.date) === lagWanted && Math.abs(amt(x) - r.abs) < 1);
+        if(c){ usedExp.add(c.id); usedBank.add(r.k); matched.push({ dir:'out', r, books:[c] }); }
+      });
+    };
+    // 2) эквайринг: банк зачисляет одной суммой все оплаты по терминалу за день (или за выходные) за вычетом комиссии
+    const dayItems = d=> incPool.filter(i=> !usedInc.has(i.id) && i.date === d);
+    const passAcq = ()=> credits.filter(r=> r.acq).sort((a,b)=> a.date.localeCompare(b.date)).forEach(r=>{
+      if(usedBank.has(r.k)) return;
+      const tries = [];
+      const reg = tkRegDate(r.desc);
+      if(reg) tries.push([reg]);
+      for(let k=0; k<=4; k++) tries.push([shiftDateStr(r.date, -k)]);
+      for(let k=1; k<=3; k++) for(let len=2; len<=3; len++){ const ds = []; for(let j=0;j<len;j++) ds.push(shiftDateStr(r.date, -(k+j))); tries.push(ds); }
+      for(const ds of tries){
+        const items = ds.flatMap(d=> dayItems(d));
+        if(!items.length) continue;
+        const S = items.reduce((t,i)=> t + amt(i), 0);
+        const fit = (r.com > 0 && Math.abs(S - r.gross) < 1.5) || Math.abs(S - r.net) < 1 || (r.com === 0 && S > r.net && (S - r.net) <= S * 0.035);
+        if(fit){ items.forEach(i=> usedInc.add(i.id)); usedBank.add(r.k); groups.push({ r, books: items, days: ds, sum: S, fee: Math.round((S - r.net)*100)/100 }); break; }
+      }
+    });
+    passExact(0);
+    passAcq();
+    [1,2,3,4,5,-1,-2,-3,-4].forEach(passExact);
+
+    // 3) почти совпало: та же операция, но сумма в Книге другая (опечатка, частичная оплата, комиссия)
+    credits.forEach(r=>{
+      if(usedBank.has(r.k)) return;
+      const c = incPool.filter(i=> !usedInc.has(i.id) && lag(r.date, i.date) >= -1 && lag(r.date, i.date) <= 5 && Math.abs(amt(i) - r.net) <= Math.max(r.net * 0.2, 1) && Math.abs(amt(i) - r.net) <= 5000)
+        .sort((a,b)=> Math.abs(lag(r.date,a.date)) - Math.abs(lag(r.date,b.date)) || Math.abs(amt(a) - r.net) - Math.abs(amt(b) - r.net));
+      if(c[0]){ usedInc.add(c[0].id); usedBank.add(r.k); diffs.push({ dir:'in', r, book: c[0], delta: Math.round((r.net - amt(c[0]))*100)/100 }); }
+    });
+    debits.forEach(r=>{
+      if(usedBank.has(r.k)) return;
+      const c = expPool.filter(x=> !usedExp.has(x.id) && lag(r.date, x.date) >= -4 && lag(r.date, x.date) <= 5 && Math.abs(amt(x) - r.abs) <= Math.max(r.abs * 0.2, 1) && Math.abs(amt(x) - r.abs) <= 5000)
+        .sort((a,b)=> Math.abs(lag(r.date,a.date)) - Math.abs(lag(r.date,b.date)) || Math.abs(amt(a) - r.abs) - Math.abs(amt(b) - r.abs));
+      if(c[0]){ usedExp.add(c[0].id); usedBank.add(r.k); diffs.push({ dir:'out', r, book: c[0], delta: Math.round((r.abs - amt(c[0]))*100)/100 }); }
+    });
+
+    // что осталось без пары (показываем только то, что относится к выбранному месяцу)
+    const ownR = x=> x.r.own;
+    const bankOnlyIn = credits.filter(r=> r.own && !usedBank.has(r.k));
+    const bankOnlyOut = debits.filter(r=> r.own && !usedBank.has(r.k));
+    const pendFrom = shiftDateStr(mEnd, -4);
+    const bookOnlyInc = incPool.filter(i=> own(i.date) && !usedInc.has(i.id)).map(i=> ({ i, pending: !hasNext && i.date >= pendFrom }));
+    const bookOnlyExp = expPool.filter(x=> own(x.date) && !usedExp.has(x.id)).map(x=> ({ x, pending: !hasNext && x.date >= pendFrom }));
+    // подсказки: операция банка без пары, а в Книге такая сумма записана на другой счёт (наличные, YCLIENTS, ЮрСчет…)
+    const otherInc = (state.incomes||[]).filter(i=> i.account !== 'Точка' && i.date && i.date >= wFrom && i.date <= wTo && !i.safeTransfer && i.operation !== 'Перемещение');
+    const otherExp = (state.expenses||[]).filter(x=> (x.source||'') !== 'Точка' && x.date && x.date >= wFrom && x.date <= wTo && !x.safeTransfer);
+    const takenSugg = new Set();
+    bankOnlyIn.forEach(r=>{ r.sugg = otherInc.filter(i=> !takenSugg.has(i.id) && Math.abs(amt(i) - r.net) < 1 && lag(r.date, i.date) >= -1 && lag(r.date, i.date) <= 5).slice(0,2); r.sugg.forEach(i=> takenSugg.add(i.id)); });
+    bankOnlyOut.forEach(r=>{ r.sugg = otherExp.filter(x=> !takenSugg.has(x.id) && Math.abs(amt(x) - r.abs) < 1 && lag(r.date, x.date) >= -4 && lag(r.date, x.date) <= 5).slice(0,2); r.sugg.forEach(x=> takenSugg.add(x.id)); });
+    const feeSum = Math.round(fees.reduce((t,r)=> t + Math.abs(r.amount), 0)*100)/100;
+    const feeExp = (state.expenses||[]).find(x=> x.id === bankFeeExpenseId(ym));
+    const ownCredits = curSt.rows.filter(r=> r.amount > 0), ownDebits = curSt.rows.filter(r=> r.amount < 0);
+    return {
+      ym, st: curSt, hasNext,
+      bankIn: ownCredits.reduce((t,r)=> t + r.amount, 0), bankInCount: ownCredits.length,
+      bankOut: ownDebits.reduce((t,r)=> t - r.amount, 0), bankOutCount: ownDebits.length,
+      matched: matched.filter(ownR), groups: groups.filter(ownR), diffs: diffs.filter(ownR),
+      bankOnlyIn, bankOnlyOut, bookOnlyInc, bookOnlyExp, ignored,
+      fees, feeSum, feeExp, feeOk: !fees.length || !!(feeExp && Math.abs((Number(feeExp.amount)||0) - feeSum) < 1),
+      dates: curSt.rows.map(r=> r.date).sort(),
+    };
+  }
+
+  // ---------- отрисовка вкладки ----------
+  const TK_IGNORE_REASONS = ['Перевод между своими счетами','Выплата YCLIENTS — уже учтено в мероприятиях','Возврат гостю','Налог / взнос','Пришло / ушло в другом месяце','Другое'];
+  function tkIgnoreSel(key){
+    return `<select data-tk-ignore="${escapeHtml(key)}" class="tk-sel" title="Убрать из расхождений с пометкой"><option value="">🙈 Не учитывать…</option>${TK_IGNORE_REASONS.map(x=> `<option>${escapeHtml(x)}</option>`).join('')}</select>`;
+  }
+  function tkBankText(r){
+    const parts = [r.cp, r.desc].filter(Boolean).map(s=> escapeHtml(s));
+    return parts.length ? parts.join(' · ') : '<span style="color:var(--ink-soft);">без назначения</span>';
+  }
+  function tkIncLabel(i){
+    const ev = i.eventId ? (state.events||[]).find(e=> e.id === i.eventId) : null;
+    return escapeHtml([i.product, ev ? (ev.title||'') : '', i.comment].filter(Boolean).join(' · ') || i.operation || 'доход');
+  }
+  function tkExpLabel(x){ return escapeHtml([x.category, x.comment].filter(Boolean).join(' · ') || 'расход'); }
+  function tkRow(date, amountHtml, text, actions, tone){
+    return `<div class="tk-row" style="${tone ? 'border-left:3px solid ' + tone + ';' : ''}">
+      <div class="tk-d">${date ? tkD(date) : '—'}</div>
+      <div class="tk-a">${amountHtml}</div>
+      <div class="tk-t">${text}</div>
+      ${actions ? `<div class="tk-act">${actions}</div>` : ''}
+    </div>`;
+  }
+  function tkSection(id, title, count, sum, body, hint, openDefault){
+    const open = (state.tkOpen && id in state.tkOpen) ? state.tkOpen[id] : openDefault;
+    return `<details class="analytics-section tk-sec" data-tk-sec="${id}" ${open ? 'open' : ''} style="margin-bottom:12px;">
+      <summary style="cursor:pointer;font-weight:700;display:flex;gap:8px;align-items:center;">${title} <span style="font-weight:400;color:var(--ink-soft);">· ${count}${sum !== null ? ' · ' + tkMoney(sum) : ''}</span></summary>
+      ${hint ? `<div style="font-size:11.5px;color:var(--ink-soft);margin:6px 0 8px;line-height:1.45;">${hint}</div>` : ''}
+      <div class="tk-list">${body}</div>
+    </details>`;
+  }
+  function renderTochkaUploadPanel(){
+    const up = state.tkUpload;
+    if(!up) return '';
+    if(up.error) return `<div class="tk-card" style="border-color:#E8B4A8;background:#FFF1EE;">${escapeHtml(up.error)} <button class="btn btn-ghost" id="tk-up-cancel" style="margin-left:8px;">Закрыть</button></div>`;
+    const H = up.table ? (up.table[up.hi]||[]).map((h,i)=> String(h||'').trim() || ('колонка ' + (i+1))) : [];
+    const colSel = (key, label, optional)=> `<div class="field" style="min-width:150px;flex:1;"><label>${label}</label><select data-tk-col="${key}">${optional ? '<option value="-1">— нет —</option>' : '<option value="-1">— выберите —</option>'}${H.map((h,i)=> `<option value="${i}" ${up.map && up.map[key]===i ? 'selected' : ''}>${escapeHtml(h)}</option>`).join('')}</select></div>`;
+    const rows = up.rows || [];
+    const inR = rows.filter(r=> r.amount > 0), outR = rows.filter(r=> r.amount < 0);
+    const dates = rows.map(r=> r.date).sort();
+    const colName = k=> up.map && up.map[k] >= 0 ? '«' + escapeHtml(H[up.map[k]]||'') + '»' : '—';
+    return `<div class="tk-card">
+      <div style="font-weight:700;margin-bottom:6px;">📄 ${escapeHtml(up.fileName)}</div>
+      ${rows.length ? `<div style="font-size:13px;line-height:1.6;">Распознано <b>${rows.length}</b> ${pluralRu(rows.length,'операция','операции','операций')} за ${formatDateText(dates[0])} — ${formatDateText(dates[dates.length-1])}:
+        поступлений ${inR.length} на <b>${tkMoney(inR.reduce((t,r)=>t+r.amount,0))}</b>, списаний ${outR.length} на <b>${tkMoney(-outR.reduce((t,r)=>t+r.amount,0))}</b>.</div>` : `<div style="font-size:13px;color:#9B2C1F;">Не получилось определить колонки сами — выберите их ниже.</div>`}
+      ${up.table ? `${up.manual ? '' : `<div style="font-size:11.5px;color:var(--ink-soft);margin-top:4px;">Колонки: дата ${colName('date')}${up.map.credit>=0 ? ', поступление ' + colName('credit') : ''}${up.map.debit>=0 ? ', списание ' + colName('debit') : ''}${up.map.amount>=0 && !(up.map.credit>=0) ? ', сумма ' + colName('amount') : ''}, назначение ${colName('desc')}. <a href="#" id="tk-up-manual">Изменить</a></div>`}
+        ${up.manual ? `<div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;">
+          ${colSel('date','Дата')}${colSel('credit','Поступление (или сумма со знаком)')}${colSel('debit','Списание', true)}${colSel('cp','Контрагент', true)}${colSel('desc','Назначение платежа', true)}
+        </div>
+        <div style="font-size:11.5px;color:var(--ink-soft);">Строка заголовков: <input type="number" id="tk-up-hi" min="1" value="${up.hi+1}" style="width:60px;"> · пример: ${escapeHtml(((up.table[up.hi+1])||[]).slice(0,8).join(' · '))}</div>` : ''}` : ''}
+      <div style="display:flex;gap:8px;margin-top:10px;">
+        <button class="btn btn-primary" id="tk-up-save" ${rows.length ? '' : 'disabled'}>Сохранить и сверить</button>
+        <button class="btn btn-ghost" id="tk-up-cancel">Отмена</button>
+      </div>
+    </div>`;
+  }
+  function renderTochkaView(){
+    const cursor = state.bookCursor || new Date();
+    const ym = cursor.getFullYear() + '-' + pad(cursor.getMonth()+1);
+    const monthLabel = MONTHS[cursor.getMonth()] + ' ' + cursor.getFullYear();
+    const style = `<style>
+      .tk-card{border:1px solid #E2D9C4;background:#FFFDF8;border-radius:12px;padding:12px 14px;margin-bottom:14px;}
+      .tk-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding:8px 10px;border-bottom:1px solid #EFE8D8;background:#fff;}
+      .tk-row:last-child{border-bottom:none;}
+      .tk-list{border:1px solid #EFE8D8;border-radius:10px;overflow:hidden;}
+      .tk-d{width:48px;font-size:12.5px;color:var(--ink-soft);white-space:nowrap;}
+      .tk-a{width:120px;font-family:var(--font-mono);font-weight:700;font-size:13.5px;white-space:nowrap;}
+      .tk-t{flex:1;min-width:200px;font-size:12.5px;line-height:1.4;word-break:break-word;}
+      .tk-act{display:flex;flex-wrap:wrap;gap:6px;width:100%;padding-left:192px;}
+      .tk-act .btn{white-space:normal;text-align:left;}
+      .tk-act .btn,.tk-sel{padding:4px 10px;font-size:12px;border-radius:8px;}
+      .tk-sel{border:1px solid #D9D0BC;background:#fff;font-family:inherit;width:auto !important;max-width:230px;flex:0 0 auto;}
+      .tk-sub{font-size:11.5px;color:var(--ink-soft);}
+      .tk-pill{display:inline-block;font-size:11px;border-radius:9px;padding:1px 7px;background:#F1ECE0;color:#5C5650;margin-left:4px;}
+      @media (max-width:700px){ .tk-act{padding-left:0;} .tk-a{width:auto;} }
+    </style>`;
+    const uploadBox = `<div class="tk-card" style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;">
+      <div style="flex:1;min-width:240px;font-size:12.5px;line-height:1.5;color:var(--ink-soft);">Выгрузите выписку по счёту в интернет-банке Точки за месяц — Excel, CSV или «для 1С» — и загрузите сюда. Приложение найдёт пары с «Книгой», а расхождения можно исправить прямо здесь.</div>
+      <label class="btn btn-primary" style="cursor:pointer;margin:0;">📥 Загрузить выписку<input type="file" id="tk-file-input" accept=".xlsx,.xls,.csv,.txt" style="display:none;"></label>
+    </div>`;
+    const panel = renderTochkaUploadPanel();
+    const res = tkCompute(ym);
+    if(!res) return style + uploadBox + panel + `<div class="host-empty">Выписки Точки за ${escapeHtml(monthLabel.toLowerCase())} ещё нет. Загрузите её — и здесь появится сверка.</div>`;
+    const lockedNote = (state.closedMonths||[]).includes(ym) ? `<div class="tk-card" style="background:#FFF6E5;border-color:#E4C98F;font-size:12.5px;">🔒 Месяц закрыт${state.currentRole === 'owner' ? ' — исправлять может только владелец (вы).' : ' — исправления сможет внести только владелец.'}</div>` : '';
+    const nBad = res.bankOnlyIn.length + res.bankOnlyOut.length + res.bookOnlyInc.filter(x=> !x.pending).length + res.bookOnlyExp.filter(x=> !x.pending).length + res.diffs.length + (res.feeOk ? 0 : 1);
+    const nPend = res.bookOnlyInc.filter(x=> x.pending).length + res.bookOnlyExp.filter(x=> x.pending).length;
+    const okCount = res.matched.length + res.groups.length;
+    const okSum = res.matched.reduce((t,x)=> t + Math.abs(x.r.amount), 0) + res.groups.reduce((t,g)=> t + g.r.amount, 0);
+    const st = res.st;
+    const head = `<div class="tk-card" style="font-size:12.5px;line-height:1.6;">
+      <b>Выписка за ${escapeHtml(monthLabel.toLowerCase())}</b>: ${tkD(res.dates[0])} — ${tkD(res.dates[res.dates.length-1])} · ${st.rows.length} ${pluralRu(st.rows.length,'операция','операции','операций')} · поступило <b>${tkMoney(res.bankIn)}</b>, списано <b>${tkMoney(res.bankOut)}</b>
+      <div class="tk-sub">Файл «${escapeHtml(st.fileName||'')}» загружен ${st.at ? new Date(st.at).toLocaleString('ru-RU',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}) : ''}${st.by ? ' · ' + escapeHtml(st.by) : ''}</div>
+    </div>`;
+    const cards = `<div class="analytics-summary" style="margin-bottom:14px;">
+      <div class="summary-card" style="border-left:4px solid ${nBad ? 'var(--status-red)' : 'var(--status-green)'};"><div class="num" style="font-size:20px;color:${nBad ? 'var(--status-red)' : 'var(--status-green)'};">${nBad ? nBad : '✓'}</div><div class="label">${nBad ? pluralRu(nBad,'расхождение','расхождения','расхождений') + ' осталось' : 'Всё сходится'}</div></div>
+      <div class="summary-card"><div class="num" style="font-size:20px;color:var(--status-green);">${okCount}</div><div class="label">Совпало · ${tkMoney(okSum)}</div></div>
+      ${nPend ? `<div class="summary-card"><div class="num" style="font-size:20px;color:var(--status-blue);">${nPend}</div><div class="label">Ждут зачисления в след. месяце</div></div>` : ''}
+      ${res.fees.length ? `<div class="summary-card"><div class="num" style="font-size:20px;color:#8A5A1E;">${tkMoney(res.feeSum)}</div><div class="label">Комиссии банка · ${res.fees.length}</div></div>` : ''}
+    </div>`;
+    const actOpenInc = i=> `<button class="btn btn-ghost" data-tk-open-inc="${i.id}">✏️ ${i.autoFromPayment || i.autoFromEvent ? 'Открыть мероприятие' : 'Открыть запись'}</button>`;
+    const actOpenExp = x=> `<button class="btn btn-ghost" data-tk-open-exp="${x.id}">✏️ Открыть расход</button>`;
+    const accBtns = (i)=> ['Наличные','YCLIENTS','ЮрСчет'].map(a=> `<button class="btn btn-ghost" data-tk-switch-inc="${i.id}" data-acc="${a}">→ ${a}</button>`).join('');
+    const srcBtns = (x)=> ['Наличные','Карина','Озон','ВБ'].map(a=> `<button class="btn btn-ghost" data-tk-switch-exp="${x.id}" data-src="${a}">→ ${a}</button>`).join('');
+
+    // 1. Есть в банке, нет в Книге — поступления
+    const s1 = res.bankOnlyIn.map(r=>{
+      const sugg = (r.sugg||[]).map(i=> `<button class="btn btn-ghost" data-tk-switch-inc="${i.id}" data-acc="Точка" title="${tkIncLabel(i)}" style="border-color:#9FB37A;">🔁 Это «${tkIncLabel(i).slice(0,40)}» (${tkD(i.date)}, ${escapeHtml(i.account||'')}) — сменить на Точку</button>`).join('');
+      const yc = tkIsYclients(r);
+      return tkRow(r.date, `<span style="color:var(--status-green);">+ ${tkMoney(r.amount)}</span>`, tkBankText(r) + (r.acq ? '<span class="tk-pill">эквайринг</span>' : '') + (r.com ? `<span class="tk-pill">комиссия ${tkMoney(r.com)}</span>` : ''),
+        sugg + (yc ? `<button class="btn btn-ghost" data-tk-add-yc="${escapeHtml(r.k)}">➕ Записать как выплату YCLIENTS (не выручка)</button>` : '') + `<button class="btn btn-ghost" data-tk-add-inc="${escapeHtml(r.k)}">➕ Внести доход в Книгу</button>` + tkIgnoreSel(r.k), sugg ? '#9FB37A' : 'var(--status-red)');
+    }).join('');
+    // 2. Есть в Книге (Точка), нет в банке — доходы
+    const s2 = res.bookOnlyInc.slice().sort((a,b)=> (a.pending - b.pending) || a.i.date.localeCompare(b.i.date)).map(({i, pending})=>
+      tkRow(i.date, `<span style="color:var(--status-green);">+ ${tkMoney(i.amount)}</span>`, tkIncLabel(i) + (i.acceptedBy || i.createdBy ? `<div class="tk-sub">внёс(ла): ${escapeHtml(i.acceptedBy || i.createdBy)}</div>` : '') + (pending ? '<span class="tk-pill">ждёт зачисления — проверится по выписке следующего месяца</span>' : ''),
+        actOpenInc(i) + accBtns(i) + tkIgnoreSel('i:'+i.id), pending ? 'var(--status-blue)' : 'var(--status-red)')).join('');
+    // 3. Суммы не совпали
+    const s3 = res.diffs.map(d=>{
+      const isIn = d.dir === 'in', b = d.book;
+      const bankAmt = isIn ? d.r.net : d.r.abs;
+      const canQuick = isIn ? !(b.autoFromPayment || b.autoFromEvent || b.itemSaleId || b.orderId || (state.certificates||[]).some(c=> c.incomeId === b.id)) : true;
+      const fix = canQuick ? `<button class="btn btn-ghost" data-tk-fix-amt="${b.id}" data-kind="${isIn ? 'inc' : 'exp'}" data-amt="${Math.round(bankAmt)}">🔧 Поставить в Книге ${tkMoney(Math.round(bankAmt))}</button>` : '';
+      return tkRow(d.r.date, `${isIn ? '+' : '−'} ${tkMoney(bankAmt)}`,
+        `<div>Банк: ${tkBankText(d.r)}</div><div>Книга (${tkD(b.date)}): <b>${tkMoney(b.amount)}</b> — ${isIn ? tkIncLabel(b) : tkExpLabel(b)}</div><div style="color:${d.delta > 0 ? 'var(--status-green)' : 'var(--status-red)'};font-weight:600;">Разница: ${d.delta > 0 ? '+' : ''}${tkMoney(d.delta)}</div>`,
+        fix + (isIn ? actOpenInc(b) : actOpenExp(b)) + `<button class="btn btn-ghost" data-tk-ok="${escapeHtml(d.r.k)}" data-book="${b.id}" data-kind="${isIn ? 'inc' : 'exp'}">✓ Так и должно быть</button>`, '#C98A2B');
+    }).join('');
+    // 4. Списания из банка, которых нет в расходах
+    const s4 = res.bankOnlyOut.map(r=>{
+      const sugg = (r.sugg||[]).map(x=> `<button class="btn btn-ghost" data-tk-switch-exp="${x.id}" data-src="Точка" style="border-color:#9FB37A;">🔁 Это «${tkExpLabel(x).slice(0,40)}» (${tkD(x.date)}, ${escapeHtml(x.source||'')}) — сменить на Точку</button>`).join('');
+      return tkRow(r.date, `<span style="color:var(--status-red);">− ${tkMoney(r.abs)}</span>`, tkBankText(r), sugg + `<button class="btn btn-ghost" data-tk-add-exp="${escapeHtml(r.k)}">➕ Внести расход в Книгу</button>` + tkIgnoreSel(r.k), sugg ? '#9FB37A' : 'var(--status-red)');
+    }).join('');
+    // 5. Расходы со счёта Точка, которых нет в выписке
+    const s5 = res.bookOnlyExp.map(({x, pending})=> tkRow(x.date, `<span style="color:var(--status-red);">− ${tkMoney(x.amount)}</span>`, tkExpLabel(x) + (x.createdBy ? `<div class="tk-sub">внёс(ла): ${escapeHtml(x.createdBy)}</div>` : '') + (pending ? '<span class="tk-pill">может пройти в следующем месяце</span>' : ''),
+      actOpenExp(x) + srcBtns(x) + tkIgnoreSel('e:'+x.id), pending ? 'var(--status-blue)' : 'var(--status-red)')).join('');
+    // 6. Комиссии
+    const feeBlock = res.fees.length ? `<div class="tk-card" style="background:#FFF6E5;border-color:#E4C98F;font-size:12.5px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+      <div style="flex:1;min-width:220px;">💳 Комиссии банка за месяц: <b>${tkMoney(res.feeSum)}</b> (${res.fees.length}). ${res.feeOk ? '✓ Записаны в «Книгу» одним расходом «' + escapeHtml(BANK_FEE_CATEGORY) + '».' : (res.feeExp ? 'В «Книге» записано ' + tkMoney(res.feeExp.amount) + ' — не совпадает.' : 'В «Книгу» ещё не записаны.')}</div>
+      ${res.feeOk ? '' : `<button class="btn btn-primary" id="tk-fees">Записать ${tkMoney(res.feeSum)} в расходы</button>`}
+    </div>` : '';
+    // 7. Совпало (для проверки)
+    const s7 = res.groups.map(g=> tkRow(g.r.date, `+ ${tkMoney(g.r.amount)}`, `${tkBankText(g.r)}<div class="tk-sub">= ${g.books.length} ${pluralRu(g.books.length,'оплата','оплаты','оплат')} из Книги за ${g.days.map(d=> tkD(d)).join(', ')} на ${tkMoney(g.sum)}${g.fee > 0 ? ' − комиссия ' + tkMoney(g.fee) : ''}</div>`, '', '#9FB37A')).join('')
+      + res.matched.slice().sort((a,b)=> a.r.date.localeCompare(b.r.date)).map(x=> tkRow(x.r.date, `${x.r.amount > 0 ? '+' : '−'} ${tkMoney(Math.abs(x.r.amount))}`, `${tkBankText(x.r)}<div class="tk-sub">= ${x.dir === 'in' ? tkIncLabel(x.books[0]) : tkExpLabel(x.books[0])} (${tkD(x.books[0].date)})${x.okMark ? ' · подтверждено вручную' : ''}</div>`, x.okMark ? `<button class="btn btn-ghost" data-tk-unmark="${escapeHtml(x.r.k)}">↩ Снять подтверждение</button>` : '', '#9FB37A')).join('');
+    const s8 = res.ignored.map(o=>{
+      const key = o.side === 'bank' ? o.r.k : (o.side === 'inc' ? 'i:' + o.i.id : 'e:' + o.x.id);
+      const date = o.side === 'bank' ? o.r.date : (o.side === 'inc' ? o.i.date : o.x.date);
+      const amtHtml = o.side === 'bank' ? `${o.r.amount > 0 ? '+' : '−'} ${tkMoney(Math.abs(o.r.amount))}` : (o.side === 'inc' ? '+ ' + tkMoney(o.i.amount) : '− ' + tkMoney(o.x.amount));
+      const text = (o.side === 'bank' ? 'Банк: ' + tkBankText(o.r) : (o.side === 'inc' ? 'Книга: ' + tkIncLabel(o.i) : 'Книга: ' + tkExpLabel(o.x))) + `<div class="tk-sub">🙈 ${escapeHtml(o.mk.reason||'')}${o.mk.by ? ' · ' + escapeHtml(o.mk.by) : ''}</div>`;
+      return tkRow(date, amtHtml, text, `<button class="btn btn-ghost" data-tk-unmark="${escapeHtml(key)}">↩ Вернуть в сверку</button>`, '#BDB5A6');
+    }).join('');
+
+    const nIn = res.bankOnlyIn.length, nBook = res.bookOnlyInc.length, nOut = res.bankOnlyOut.length, nExp = res.bookOnlyExp.length;
+    const sections =
+      (nIn ? tkSection('bankin', '🏦 Пришло на счёт, нет в «Книге»', nIn, res.bankOnlyIn.reduce((t,r)=> t + r.amount, 0), s1, 'Если такая оплата записана в «Книге» другим способом (наличные, YCLIENTS) — нажмите зелёную кнопку, счёт поменяется и в журнале мероприятия. Если записи нет — «Внести доход»: откроется форма с датой и суммой, останется выбрать мероприятие.', true) : '')
+      + (nBook ? tkSection('bookin', '📒 Есть в «Книге» по Точке, нет в выписке', nBook, res.bookOnlyInc.reduce((t,o)=> t + (Number(o.i.amount)||0), 0), s2, 'Обычно это оплата, которую на самом деле приняли наличными или через YCLIENTS, или дубль. Поменяйте счёт кнопкой «→ …» или откройте запись. Оплаты за последние дни месяца банк может зачислить уже в следующем месяце — они отмечены синим.', true) : '')
+      + (res.diffs.length ? tkSection('diff', '⚖️ Пара есть, но сумма отличается', res.diffs.length, null, s3, 'Нажмите «Поставить в Книге …», чтобы взять сумму из банка. Если разница объяснима (комиссия, частичная оплата) — «Так и должно быть».', true) : '')
+      + (nOut ? tkSection('bankout', '💸 Списано со счёта, нет в расходах', nOut, res.bankOnlyOut.reduce((t,r)=> t + r.abs, 0), s4, 'Каждое такое списание — расход, который не попал в учёт (или перевод себе, налог, возврат гостю — тогда «Не учитывать» с причиной).', true) : '')
+      + (nExp ? tkSection('bookout', '🧾 Расходы «из Точки», которых нет в выписке', nExp, res.bookOnlyExp.reduce((t,o)=> t + (Number(o.x.amount)||0), 0), s5, 'Скорее всего, платили наличными, с карты Карины или через маркетплейс — поменяйте источник. Или это дубль — откройте и удалите.', true) : '')
+      + (okCount ? tkSection('ok', '✅ Совпало', okCount, okSum, s7, 'Эквайринг банк зачисляет одной суммой за день за вычетом комиссии — такие поступления сопоставлены с суммой оплат по Точке за этот день.', false) : '')
+      + (res.ignored.length ? tkSection('ign', '🙈 Не учитываются', res.ignored.length, null, s8, '', false) : '');
+    const allGood = !nBad ? `<div class="host-empty" style="margin-bottom:12px;">✅ Все операции выписки за ${escapeHtml(monthLabel.toLowerCase())} сходятся с «Книгой».</div>` : '';
+    return style + uploadBox + panel + lockedNote + head + cards + feeBlock + allGood + sections;
+  }
+
+  // ---------- действия ----------
+  function tkFindBankRow(key){
+    const st = state.tochkaStatements || {};
+    for(const ym of Object.keys(st)){ const r = (st[ym].rows||[]).find(x=> x.k === key); if(r) return r; }
+    return null;
+  }
+  async function tkSwitchIncomeAccount(incomeId, acc){
+    const i = state.incomes.find(x=> x.id === incomeId); if(!i) return false;
+    if(tkMonthLocked(i.date)){ showGapWarningBanner('Месяц ' + i.date.slice(0,7) + ' закрыт для редактирования. Обратитесь к руководителю.'); return false; }
+    const from = i.account || '';
+    if(i.eventId && i.paymentId){
+      const idx = state.events.findIndex(e=> e.id === i.eventId);
+      if(idx >= 0 && (state.events[idx].payments||[]).some(p=> p.id === i.paymentId)){
+        const ev = { ...state.events[idx], payments: (state.events[idx].payments||[]).map(p=> p.id === i.paymentId ? { ...p, source: acc } : p) };
+        state.events[idx] = ev;
+        await saveEvents();
+        await syncEventPaymentsToBook(ev);
+        recordAction('Сверка с Точкой: счёт оплаты исправлен', `«${ev.title||''}» ${formatMoney(i.amount)} — ${from} → ${acc}`, { cat:'money', verb:'исправил(а) способ оплаты' });
+        return true;
+      }
+    }
+    i.account = acc;
+    await saveIncomes();
+    recordAction('Сверка с Точкой: счёт дохода исправлен', `${i.comment||i.product||''} ${formatMoney(i.amount)} — ${from} → ${acc}`, { cat:'money', verb:'исправил(а) способ оплаты' });
+    return true;
+  }
+  async function tkSwitchExpenseSource(expId, src){
+    const x = state.expenses.find(z=> z.id === expId); if(!x) return false;
+    if(tkMonthLocked(x.date)){ showGapWarningBanner('Месяц ' + x.date.slice(0,7) + ' закрыт для редактирования. Обратитесь к руководителю.'); return false; }
+    const from = x.source || '';
+    x.source = src;
+    await saveExpenses();
+    recordAction('Сверка с Точкой: источник расхода исправлен', `${x.category||''} ${formatMoney(x.amount)} — ${from} → ${src}`, { cat:'money' });
+    return true;
+  }
+  function tkOpenIncome(i){
+    if((i.autoFromPayment || i.autoFromEvent) && i.eventId){
+      const ev = state.events.find(e=> e.id === i.eventId);
+      if(ev){ requireUnlock(()=>{ state.modal = { type:'event', event:{...ev}, isNew:false, keepAll:true }; render(); }); return; }
+    }
+    const cert = (state.certificates||[]).find(c=> c.incomeId === i.id);
+    if(cert){ requireUnlock(()=>{ state.modal = { type:'certificate', isNew:false, cert:{...cert} }; render(); }); return; }
+    if(i.safeTransfer){ showGapWarningBanner('Это перемещение в сейф — его можно отменить только в разделе «Касса».'); return; }
+    requireUnlock(()=>{ state.modal = { type:'income', isNew:false, income:{...i} }; render(); });
+  }
+  function attachTochkaEvents(){
+    const root = document;
+    const fi = root.getElementById('tk-file-input');
+    if(fi) fi.onchange = ()=>{ const f = fi.files && fi.files[0]; if(f) tkHandleFile(f); };
+    const cancel = root.getElementById('tk-up-cancel'); if(cancel) cancel.onclick = ()=>{ state.tkUpload = null; render(); };
+    const man = root.getElementById('tk-up-manual'); if(man) man.onclick = (ev)=>{ ev.preventDefault(); state.tkUpload.manual = true; render(); };
+    const save = root.getElementById('tk-up-save'); if(save) save.onclick = async ()=>{ save.disabled = true; save.textContent = 'Сохраняю…'; try{ await tkSaveUpload(); }catch(e){ console.error(e); alert('Не удалось сохранить выписку. Проверьте интернет и повторите.'); render(); } };
+    const reparse = ()=>{ const up = state.tkUpload; if(!up || !up.table) return; up.rows = tkKeyRows(tkRowsFromTable(up.table, up.hi, up.map)); render(); };
+    root.querySelectorAll('[data-tk-col]').forEach(s=> s.onchange = ()=>{ const up = state.tkUpload; up.map[s.dataset.tkCol] = parseInt(s.value); if(s.dataset.tkCol === 'credit' && up.map.debit < 0) up.map.amount = -1; reparse(); });
+    const hiIn = root.getElementById('tk-up-hi'); if(hiIn) hiIn.onchange = ()=>{ const up = state.tkUpload; up.hi = Math.max(0, (parseInt(hiIn.value)||1) - 1); reparse(); };
+    root.querySelectorAll('details[data-tk-sec]').forEach(d=> d.addEventListener('toggle', ()=>{ if(!state.tkOpen) state.tkOpen = {}; state.tkOpen[d.dataset.tkSec] = d.open; }));
+
+    const guard = async (btn, fn)=>{ if(btn){ btn.disabled = true; } try{ const ok = await fn(); if(ok !== false) render(); else if(btn) btn.disabled = false; }catch(e){ console.error(e); alert('Не удалось сохранить. Проверьте интернет и повторите.'); render(); } };
+    root.querySelectorAll('[data-tk-switch-inc]').forEach(b=> b.onclick = ()=> guard(b, ()=> tkSwitchIncomeAccount(b.dataset.tkSwitchInc, b.dataset.acc)));
+    root.querySelectorAll('[data-tk-switch-exp]').forEach(b=> b.onclick = ()=> guard(b, ()=> tkSwitchExpenseSource(b.dataset.tkSwitchExp, b.dataset.src)));
+    root.querySelectorAll('[data-tk-open-inc]').forEach(b=> b.onclick = ()=>{ const i = state.incomes.find(x=> x.id === b.dataset.tkOpenInc); if(i) tkOpenIncome(i); });
+    root.querySelectorAll('[data-tk-open-exp]').forEach(b=> b.onclick = ()=>{ const x = state.expenses.find(z=> z.id === b.dataset.tkOpenExp); if(!x) return; if(x.safeTransfer){ showGapWarningBanner('Это движение по сейфу — его можно отменить только в разделе «Касса».'); return; } requireUnlock(()=>{ state.modal = { type:'expense', isNew:false, expense:{...x} }; render(); }); });
+    root.querySelectorAll('[data-tk-add-inc]').forEach(b=> b.onclick = ()=>{
+      const r = tkFindBankRow(b.dataset.tkAddInc); if(!r) return;
+      if(tkMonthLocked(r.date)){ showGapWarningBanner('Месяц ' + r.date.slice(0,7) + ' закрыт для редактирования. Обратитесь к руководителю.'); return; }
+      const comment = [r.cp, r.desc].filter(Boolean).join(' · ').slice(0, 200);
+      requireUnlock(()=>{ state.modal = { type:'income', isNew:true, income:{ id: uid(), date: r.date, operation: INCOME_OPERATIONS[0], product: INCOME_PRODUCTS[0], account:'Точка', viaYuklient:false, amount: Math.round(r.amount), comment, eventId:'', masterName:'', itemSaleId:'', orderId:'' } }; render(); });
+    });
+    root.querySelectorAll('[data-tk-add-yc]').forEach(b=> b.onclick = ()=> guard(b, async ()=>{
+      const r = tkFindBankRow(b.dataset.tkAddYc); if(!r) return false;
+      if(tkMonthLocked(r.date)){ showGapWarningBanner('Месяц ' + r.date.slice(0,7) + ' закрыт для редактирования. Обратитесь к руководителю.'); return false; }
+      let who = ''; try{ who = feedWho(); }catch(e){}
+      state.incomes.push({ id: uid(), date: r.date, operation:'Оплата', product: INCOME_PRODUCTS.includes('Другое') ? 'Другое' : INCOME_PRODUCTS[0], account:'Точка', viaYuklient:false, amount: Math.round(r.amount), comment:'Юклиент', notRevenue:true, eventId:'', masterName:'', itemSaleId:'', orderId:'', createdAt: new Date().toISOString(), createdBy: who, createdRole: state.currentRole });
+      await saveIncomes();
+      recordAction('Сверка с Точкой: выплата YCLIENTS внесена', formatMoney(Math.round(r.amount)) + ' · ' + formatDateText(r.date), { cat:'money' });
+    }));
+    root.querySelectorAll('[data-tk-add-exp]').forEach(b=> b.onclick = ()=>{
+      const r = tkFindBankRow(b.dataset.tkAddExp); if(!r) return;
+      if(tkMonthLocked(r.date)){ showGapWarningBanner('Месяц ' + r.date.slice(0,7) + ' закрыт для редактирования. Обратитесь к руководителю.'); return; }
+      const comment = [r.cp, r.desc].filter(Boolean).join(' · ').slice(0, 200);
+      requireUnlock(()=>{ state.modal = { type:'expense', isNew:true, expense:{ id: uid(), date: r.date, category: EXPENSE_CATEGORIES[0], direction:'', master:'', source:'Точка', amount: Math.round(Math.abs(r.amount)), responsible: EXPENSE_RESPONSIBLE[0], eventId:'', comment } }; render(); });
+    });
+    root.querySelectorAll('[data-tk-fix-amt]').forEach(b=> b.onclick = ()=> guard(b, async ()=>{
+      const id = b.dataset.tkFixAmt, newAmt = Number(b.dataset.amt);
+      if(b.dataset.kind === 'inc'){
+        const i = state.incomes.find(x=> x.id === id); if(!i) return false;
+        if(tkMonthLocked(i.date)){ showGapWarningBanner('Месяц ' + i.date.slice(0,7) + ' закрыт для редактирования. Обратитесь к руководителю.'); return false; }
+        const old = i.amount; i.amount = newAmt; await saveIncomes();
+        recordAction('Сверка с Точкой: сумма дохода исправлена', `${i.comment||i.product||''} ${formatMoney(old)} → ${formatMoney(newAmt)}`, { cat:'money' });
+      } else {
+        const x = state.expenses.find(z=> z.id === id); if(!x) return false;
+        if(tkMonthLocked(x.date)){ showGapWarningBanner('Месяц ' + x.date.slice(0,7) + ' закрыт для редактирования. Обратитесь к руководителю.'); return false; }
+        const old = x.amount; x.amount = newAmt; await saveExpenses();
+        recordAction('Сверка с Точкой: сумма расхода исправлена', `${x.category||''} ${formatMoney(old)} → ${formatMoney(newAmt)}`, { cat:'money' });
+      }
+    }));
+    const mark = async (key, val)=>{ if(!state.tochkaMarks) state.tochkaMarks = {}; if(val) state.tochkaMarks[key] = val; else delete state.tochkaMarks[key]; await saveTochkaMarks(); };
+    const who = ()=>{ try{ return feedWho(); }catch(e){ return ''; } };
+    root.querySelectorAll('[data-tk-ignore]').forEach(s=> s.onchange = ()=>{ if(!s.value) return; guard(s, ()=> mark(s.dataset.tkIgnore, { kind:'ignore', reason: s.value, by: who(), at: new Date().toISOString() })); });
+    root.querySelectorAll('[data-tk-ok]').forEach(b=> b.onclick = ()=> guard(b, ()=> mark(b.dataset.tkOk, { kind:'ok', [b.dataset.kind === 'inc' ? 'incId' : 'expId']: b.dataset.book, by: who(), at: new Date().toISOString() })));
+    root.querySelectorAll('[data-tk-unmark]').forEach(b=> b.onclick = ()=> guard(b, ()=> mark(b.dataset.tkUnmark, null)));
+    const feesBtn = root.getElementById('tk-fees');
+    if(feesBtn) feesBtn.onclick = ()=> guard(feesBtn, async ()=>{
+      const c = state.bookCursor || new Date(); const ym = c.getFullYear() + '-' + pad(c.getMonth()+1);
+      const rows = ((state.tochkaStatements[ym]||{}).rows||[]).filter(r=> r.amount < 0 && isBankFeeDesc(r.desc)).map(r=> ({ date: r.date, amount: Math.abs(r.amount), desc: r.desc }));
+      await upsertBankFeeExpenses(rows);
+    });
+  }
+
   // ---- комиссии банка из выписки: одной записью расхода в «Книге» на месяц ----
   const BANK_FEE_CATEGORY = 'Комиссии банка';
   function isBankFeeDesc(desc){ return /комисс/i.test(String(desc||'')) && !/возврат\s+комисс/i.test(String(desc||'')); }
@@ -26301,6 +27000,7 @@
     });
     if(state.bookView === 'reconcile') attachReconcileEvents();
     if(state.bookView === 'dayclose') attachDayCloseEvents();
+    if(state.bookView === 'tochka') attachTochkaEvents();
 
     const bookPrevBtn = document.getElementById('book-prev');
     if(bookPrevBtn) bookPrevBtn.onclick = ()=>{
@@ -26333,12 +27033,7 @@
       });
     };
     const tochkaReconcileBtn = document.getElementById('btn-tochka-reconcile');
-    if(tochkaReconcileBtn) tochkaReconcileBtn.onclick = ()=>{
-      requireUnlock(()=>{
-        state.modal = { type:'tochka-reconcile', headers: [], rows: [], colDate: -1, colAmount: -1, colDesc: -1, positiveOnly: true, result: null };
-        render();
-      });
-    };
+    if(tochkaReconcileBtn) tochkaReconcileBtn.onclick = ()=>{ state.bookView = tkCanSee() ? 'tochka' : 'incomes'; render(); };
     document.querySelectorAll('.refund-row[data-iid]').forEach(row=>{
       row.onclick = ()=>{
         const i = state.incomes.find(x=>x.id===row.dataset.iid);
@@ -30135,23 +30830,28 @@
     const arch = (state.staffArchive||[]);
     return `
       <div style="border-top:1px solid var(--line);margin-top:8px;padding-top:14px;">
-        <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px;"><div style="font-size:13px;font-weight:600;flex:1;">👥 Реестр сотрудников: должности и личные пароли</div><button type="button" class="btn btn-ghost" id="btn-pw-toggle-all" style="padding:3px 10px;font-size:12px;">👁 Показать пароли</button></div>
+        <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px;"><div style="font-size:13px;font-weight:600;flex:1;">👥 Реестр сотрудников: должности и личные пароли</div><button type="button" class="btn btn-ghost" id="btn-pw-toggle-all" style="padding:3px 10px;font-size:12px;">🙈 Скрыть пароли</button></div>
+        <div style="position:relative;margin:6px 0 10px;"><input type="search" id="staff-search" placeholder="🔍 Найти сотрудника: имя, должность, телефон, ник…" autocomplete="off" style="width:100%;box-sizing:border-box;padding:9px 12px;border:1px solid var(--line-strong);border-radius:10px;font:inherit;font-size:14px;"><div id="staff-search-empty" style="display:none;font-size:12.5px;color:var(--ink-soft);margin-top:6px;">Никого не нашлось.</div></div>
         ${renderStaffPositionsAdmin()}<div style="font-size:12px;color:var(--ink-soft);margin-bottom:10px;">Один пароль на человека — по нему он входит в своё. Пароль не должен повторяться у разных людей. ${isOwnerRole ? 'Кнопка «Уволить» закрывает доступ и убирает человека из списков и будущих графиков; вся прошлая история (мероприятия, зарплата) остаётся.' : ''}</div>
         ${staffPwGroupsHtml(people, saved, n=>{
           const dv = draft && draft[n] !== undefined ? draft[n] : saved(n);
           const twin = saved(n) ? people.find(o=> o !== n && saved(o) && pwNorm(saved(o)) === pwNorm(saved(n))) : null;
-          return `<div class="field" style="margin-bottom:8px;">${twin ? `<div style="font-size:11.5px;color:var(--danger);margin-bottom:2px;">⚠ Такой же пароль у «${escapeHtml(twin)}» — придумайте разные, иначе при входе путаются люди.</div>` : ''}
+          const q = [n, staffPositionsLabel(n), (staffPosData().phones||{})[spKey(n)] || '', (staffPosData().tg||{})[spKey(n)] || ''].join(' ').toLowerCase();
+          return `<div class="field staff-card" data-q="${escapeHtml(q)}" style="margin-bottom:8px;">${twin ? `<div style="font-size:11.5px;color:var(--danger);margin-bottom:2px;">⚠ Такой же пароль у «${escapeHtml(twin)}» — придумайте разные, иначе при входе путаются люди.</div>` : ''}
             <label>${escapeHtml(n)} <span style="font-weight:400;color:var(--ink-soft);font-size:11px;">${escapeHtml(staffPositionsLabel(n) || 'без должности')}${(()=>{ const ids = staffPositionsOf(n); const acc = [...new Set(ids.map(id=> (staffPositionById(id)||{}).access))]; return acc.length === 1 && acc[0] === 'none' ? ' · без входа' : ''; })()}</span></label>
             ${canPos ? (()=>{ const ids = staffPositionsOf(n); return `<div style="display:flex;gap:6px;margin-bottom:4px;">${staffPosSelectHtml(n, 0, ids[0]||'')}${staffPosSelectHtml(n, 1, ids[1]||'')}</div>`; })() : ''}
-            <div style="display:flex;gap:6px;"><input type="password" autocomplete="new-password" class="staff-pw-input" data-name="${escapeHtml(n)}" placeholder="без личного пароля" value="${escapeHtml(dv)}" style="flex:1;"><button type="button" class="btn btn-ghost staff-pw-gen" data-name="${escapeHtml(n)}" title="Сгенерировать новый пароль" style="padding:4px 8px;font-size:13px;">🎲</button>
+            <div style="display:flex;gap:6px;align-items:center;"><span style="font-size:13px;" title="Личный пароль">🔑</span><input type="text" autocomplete="off" autocapitalize="off" spellcheck="false" class="staff-pw-input" data-name="${escapeHtml(n)}" placeholder="личный пароль — впишите" value="${escapeHtml(dv)}" style="flex:1;font-family:var(--font-mono);"></div>
             <div style="display:flex;gap:6px;align-items:center;margin-top:4px;"><span style="font-size:13px;">📞</span><input type="tel" class="staff-phone-input" data-name="${escapeHtml(n)}" placeholder="телефон (для переадресации и связи)" value="${escapeHtml(staffPhoneFmt((staffPosData().phones||{})[spKey(n)] || ''))}" style="flex:1;" inputmode="tel" autocomplete="off"></div>
             <div style="display:flex;gap:6px;align-items:center;margin-top:4px;"><span style="font-size:13px;">✈️</span><input type="text" class="staff-tg-input" data-name="${escapeHtml(n)}" placeholder="ник в Telegram, например @vasilena" value="${escapeHtml((staffPosData().tg||{})[spKey(n)] || '')}" style="flex:1;" autocomplete="off" autocapitalize="off">${(()=>{ const l = staffTgLink(n); return l ? `<a href="${escapeHtml(l.url)}" target="_blank" rel="noopener" style="font-size:12px;white-space:nowrap;" title="Открыть диалог в Telegram">💬 диалог${l.byNick ? '' : ' (по номеру)'}</a>` : ''; })()}</div>
-            ${isOwnerRole && !staffPositionsOf(n).some(id=> (staffPositionById(id)||{}).access === 'owner') ? `<button type="button" class="btn btn-ghost staff-fire-btn" data-name="${escapeHtml(n)}" title="Сотрудник уволился" style="padding:4px 10px;font-size:12px;color:var(--danger);">Уволить</button>` : ''}</div>
+            ${isOwnerRole && !staffPositionsOf(n).some(id=> (staffPositionById(id)||{}).access === 'owner') ? `<div style="margin-top:4px;text-align:right;"><button type="button" class="btn btn-ghost staff-fire-btn" data-name="${escapeHtml(n)}" title="Сотрудник уволился" style="padding:4px 10px;font-size:12px;color:var(--danger);">Уволить</button></div>` : ''}
           </div>`;
         })}
         ${legacy.length ? `<details style="margin-top:10px;"><summary style="cursor:pointer;font-size:12.5px;font-weight:600;">Старые имена из истории (${legacy.length}) — это те же люди</summary><div style="font-size:12.5px;margin-top:6px;line-height:1.6;color:var(--ink-soft);">${legacy.map(n=> escapeHtml(n) + (staffLegacyMain(n) ? ' → <b style="color:var(--ink);">' + escapeHtml(staffLegacyMain(n)) + '</b>' : '')).join('<br>')}<br>Так они записаны в старых мероприятиях; зарплата по ним считается основному человеку. Входить под ними не нужно.</div></details>` : ''}
-        ${arch.length ? `<details style="margin-top:10px;"><summary style="cursor:pointer;font-size:12.5px;font-weight:600;">Уволенные (${arch.length})</summary>
-          <div style="margin-top:6px;">${arch.map((x,i)=>`<div style="display:flex;align-items:center;gap:8px;font-size:12.5px;padding:3px 0;"><span style="flex:1;">${escapeHtml(x.name)} <span style="color:var(--ink-soft);font-size:11px;">· ${escapeHtml((x.pos && x.pos.length ? x.pos.map(id=> (staffPositionById(id)||{}).name).filter(Boolean).join(' · ') : staffRolesLabel(x.roles||{})))} · с ${escapeHtml(formatDateText(x.date))}</span></span>${isOwnerRole ? `<button type="button" class="btn btn-ghost staff-restore-btn" data-idx="${i}" style="padding:2px 8px;font-size:12px;">Вернуть</button>` : ''}</div>`).join('')}</div></details>` : ''}
+        ${arch.length ? (()=>{ const activeK = new Set(people0.map(spKey)); const clash = arch.filter(x=> activeK.has(spKey(x.name))).length;
+          return `<details id="staff-arch" style="margin-top:10px;" ${clash ? 'open' : ''}><summary style="cursor:pointer;font-size:12.5px;font-weight:600;">Уволенные (${arch.length})${clash ? ` <span style="color:var(--danger);">· ⚠ совпадают имена: ${clash}</span>` : ''}</summary>
+          <div style="font-size:11.5px;color:var(--ink-soft);margin:6px 0;line-height:1.45;">Если уволенный и новый сотрудник с одинаковым именем (две «Иры»), нажмите «✏️ Отличить» у уволенного: его прошлые мероприятия, смены и выплаты до даты увольнения перепишутся на новое имя, а имя освободится для нового человека.</div>
+          <div style="margin-top:6px;">${arch.map((x,i)=>{ const same = activeK.has(spKey(x.name)); const posL = (x.pos && x.pos.length ? x.pos.map(id=> (staffPositionById(id)||{}).name).filter(Boolean).join(' · ') : staffRolesLabel(x.roles||{}));
+            return `<div class="staff-arch-row" data-q="${escapeHtml((x.name + ' ' + posL + ' уволен').toLowerCase())}" style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:12.5px;padding:4px 0;${same ? 'background:#FBEDEA;border-radius:8px;padding:6px 8px;' : ''}"><span style="flex:1;min-width:180px;">${escapeHtml(x.name)} <span style="color:var(--ink-soft);font-size:11px;">· ${escapeHtml(posL)} · уволен(а) ${escapeHtml(formatDateText(x.date))}</span>${same ? `<div style="font-size:11.5px;color:var(--danger);">⚠ Сейчас работает другой сотрудник с именем «${escapeHtml(x.name)}» — нажмите «✏️ Отличить»</div>` : ''}</span>${isOwnerRole ? `<button type="button" class="btn ${same ? 'btn-primary' : 'btn-ghost'} staff-fired-rename" data-idx="${i}" style="padding:2px 8px;font-size:12px;">✏️ Отличить</button>${same ? '' : `<button type="button" class="btn btn-ghost staff-restore-btn" data-idx="${i}" style="padding:2px 8px;font-size:12px;">Вернуть</button>`}` : ''}</div>`; }).join('')}</div></details>`; })() : ''}
       </div>`;
   }
   function staffAllRows(overrides){
@@ -30164,7 +30864,36 @@
       (spKey(e.host) === k || (e.additionalHosts||[]).some(h=> h && spKey(h.name) === k)))
       .sort((a,b)=> (a.date + (a.time||'')).localeCompare(b.date + (b.time||'')));
   }
-  function firedNames(){ return (state.staffArchive||[]).map(x=> x.name).filter(Boolean); }
+  // уволенные имена; если сейчас работает другой человек с таким же именем — это имя уже его (иначе приложение
+  // считало бы, что мероприятия нового сотрудника ведёт уволенный). Чтобы развести историю — «✏️ Отличить» в реестре.
+  function firedNames(){
+    let active = new Set(); try{ active = new Set(staffEditPeople().map(spKey)); }catch(e){}
+    return (state.staffArchive||[]).map(x=> x.name).filter(n=> n && !active.has(spKey(n)));
+  }
+  // переименовать уволенного: всё, что было ДО даты увольнения, переписывается на новое имя
+  async function renameFiredStaff(idx, newName){
+    const x = (state.staffArchive||[])[idx]; if(!x) throw new Error('no-archive');
+    const k = spKey(x.name), cut = x.date || todayStr(); let n = 0;
+    const fix = (o, f)=>{ if(o && typeof o[f] === 'string' && spKey(o[f]) === k){ o[f] = newName; n++; return true; } return false; };
+    const upto = d=> !d || String(d).slice(0,10) <= cut;
+    let ch = false;
+    (state.events||[]).forEach(e=>{ if(!upto(e.date)) return; ch = fix(e,'host') || ch; ch = fix(e,'dishesWasher') || ch; (e.additionalHosts||[]).forEach(h=>{ ch = fix(h,'name') || ch; }); (e.materialsItems||[]).forEach(m=>{ ch = fix(m,'payTo') || ch; }); });
+    if(ch) await saveEvents();
+    ch = false; (state.orders||[]).forEach(o=>{ if(!upto(o.date)) return; ch = fix(o,'masterName') || ch; (o.additionalMasters||[]).forEach(m=>{ ch = fix(m,'name') || ch; }); }); if(ch) await saveOrders();
+    ch = false; (state.itemSales||[]).forEach(o=>{ if(upto(o.date)) ch = fix(o,'masterName') || ch; }); if(ch) await saveItemSales();
+    ch = false; (state.salaryAdjustments||[]).forEach(o=>{ if(upto(o.date)) ch = fix(o,'masterName') || ch; }); if(ch) await saveSalaryAdjustments();
+    ch = false; (state.incomes||[]).forEach(o=>{ if(upto(o.date)) ch = fix(o,'masterName') || ch; }); if(ch) await saveIncomes();
+    ch = false; (state.expenses||[]).forEach(o=>{ if(upto(o.date)){ ch = fix(o,'master') || ch; ch = fix(o,'responsible') || ch; } }); if(ch) await saveExpenses();
+    ch = false; (state.daysOff||[]).forEach(o=>{ if(upto(o.date)) ch = fix(o,'name') || ch; }); if(ch) await saveDaysOff();
+    ch = false; Object.keys(state.hostessShifts||{}).forEach(d=>{ if(!upto(d)) return; const day = state.hostessShifts[d]; Object.keys(day||{}).forEach(key=>{ const en = day[key]; if(typeof en === 'string'){ if(spKey(en) === k){ day[key] = newName; n++; ch = true; } } else ch = fix(en,'name') || ch; }); }); if(ch) await saveHostessShifts();
+    ch = false; Object.keys(state.managerShifts||{}).forEach(d=>{ if(upto(d) && spKey(state.managerShifts[d]) === k){ state.managerShifts[d] = newName; n++; ch = true; } }); if(ch) await saveManagerShifts();
+    ch = false; Object.keys(state.masterShifts||{}).forEach(d=>{ if(!upto(d)) return; const m = masterShiftMap(d); Object.keys(m).forEach(slot=>{ if(m[slot].some(v=> spKey(v) === k)){ setMasterSlotNames(d, slot, m[slot].map(v=> spKey(v) === k ? newName : v)); n++; ch = true; } }); }); if(ch) await saveMasterShifts();
+    ch = false; Object.keys(state.hostessBonuses||{}).forEach(ym=>{ if(ym > cut.slice(0,7)) return; const b = state.hostessBonuses[ym]||{}; Object.keys(b).forEach(nm=>{ if(spKey(nm) === k){ b[newName] = b[nm]; delete b[nm]; n++; ch = true; } }); }); if(ch) await saveHostessBonuses();
+    state.staffArchive = state.staffArchive.map((y,i)=> i === idx ? { ...y, name: newName, formerName: y.formerName || x.name } : y);
+    await storageSetWithRetry('staff-archive', JSON.stringify(state.staffArchive));
+    recordAction('Уволенный сотрудник переименован', x.name + ' → ' + newName + ' (история до ' + formatDateText(cut) + ')');
+    return n;
+  }
   function firedFutureEventsAll(){
     const out = [];
     firedNames().forEach(n=> staffFutureEvents(n).forEach(e=> out.push({ name: n, e })));
@@ -30258,7 +30987,32 @@
     });
     const pwToggle = overlay.querySelector('#btn-pw-toggle-all');
     const setPwVisible = (v)=>{ overlay.querySelectorAll('.staff-pw-input, .role-code-input').forEach(i=>{ i.type = v ? 'text' : 'password'; }); if(pwToggle) pwToggle.textContent = v ? '🙈 Скрыть пароли' : '👁 Показать пароли'; };
-    if(pwToggle){ let vis = false; pwToggle.onclick = ()=>{ vis = !vis; setPwVisible(vis); }; }
+    if(pwToggle){ let vis = true; setPwVisible(true); pwToggle.onclick = ()=>{ vis = !vis; setPwVisible(vis); }; }
+    // 🔍 поиск сотрудника по реестру (любая должность, в т.ч. уволенные)
+    { const si = overlay.querySelector('#staff-search'); if(si){ const openBefore = new Map();
+      si.oninput = ()=>{
+        const q = si.value.trim().toLowerCase().replace(/ё/g,'е'); const norm = v=> String(v||'').toLowerCase().replace(/ё/g,'е'); let any = false;
+        overlay.querySelectorAll('details.pw-grp').forEach(g=>{
+          if(!openBefore.has(g)) openBefore.set(g, g.open);
+          let hit = 0; g.querySelectorAll('.staff-card').forEach(c=>{ const ok = !q || norm(c.dataset.q).includes(q); c.style.display = ok ? '' : 'none'; if(ok) hit++; });
+          g.style.display = (!q || hit) ? '' : 'none'; if(q){ if(hit) g.open = true; } else g.open = openBefore.get(g);
+          if(hit) any = true; });
+        const arch = overlay.querySelector('#staff-arch'); if(arch){ let ah = 0; arch.querySelectorAll('.staff-arch-row').forEach(r=>{ const ok = !q || norm(r.dataset.q).includes(q); r.style.display = ok ? '' : 'none'; if(ok) ah++; }); if(q && ah){ arch.open = true; any = true; } arch.style.display = (!q || ah) ? '' : 'none'; }
+        const em = overlay.querySelector('#staff-search-empty'); if(em) em.style.display = q && !any ? '' : 'none';
+      }; } }
+    overlay.querySelectorAll('.staff-fired-rename').forEach(btn=> btn.onclick = async ()=>{
+      const x = (state.staffArchive||[])[Number(btn.dataset.idx)]; if(!x) return;
+      const nn = window.prompt('Как отличать уволенного сотрудника «' + x.name + '»?\n\nВсе мероприятия, смены и выплаты ДО увольнения (' + formatDateText(x.date) + ') запишутся под новым именем, а «' + x.name + '» останется свободным для нового человека.\n\nНапример: «' + x.name + ' Керамика» или «' + x.name + ' (до ' + x.date.slice(5,7) + '.' + x.date.slice(0,4) + ')»', x.name + ' (до ' + x.date.slice(5,7) + '.' + x.date.slice(0,4) + ')');
+      if(nn === null) return; const name2 = nn.trim().replace(/\s+/g,' ');
+      if(!name2 || name2.toLowerCase() === x.name.toLowerCase()) return;
+      if(name2.includes('|')){ showToast('В имени нельзя использовать знак «|»', 'error'); return; }
+      const taken = [...staffEveryone(), ...firedNames()].some(n=> n.toLowerCase() === name2.toLowerCase());
+      if(taken){ showToast('Имя «' + name2 + '» уже занято — придумайте другое', 'error'); return; }
+      stashPw(); btn.disabled = true;
+      try{ const n = await renameFiredStaff(Number(btn.dataset.idx), name2); showToast('Готово: история до ' + formatDateText(x.date) + ' теперь у «' + name2 + '» (' + n + ' ' + pluralRu(n,'запись','записи','записей') + ')'); }
+      catch(e){ console.error(e); showToast('Не удалось, попробуйте ещё раз', 'error'); btn.disabled = false; return; }
+      overlay.remove(); state.modal = {type:'code-settings'}; render();
+    });
     overlay.querySelectorAll('.staff-pw-gen').forEach(btn=> btn.onclick = ()=>{
       const used = new Set([...overlay.querySelectorAll('.staff-pw-input, .role-code-input')].map(i=>i.value.trim()).filter(Boolean));
       let pw = ''; for(let k=0;k<50;k++){ const c = String(Math.floor(100000 + Math.random()*900000)); if(!used.has(c)){ pw = c; break; } }
@@ -30544,6 +31298,9 @@
         seen.add(k);
         if(!r.roles.master && !r.roles.hostess && !r.roles.manager){ err.textContent = `Отметьте должность для «${r.name}».`; return; }
       }
+      { const firedK = new Map((state.staffArchive||[]).map(x=> [spKey(x.name), x]));
+        const clash = rows.filter(r=> !r.orig && firedK.has(spKey(r.name)));
+        if(clash.length && !window.confirm(clash.map(r=> '«' + r.name + '» — так звали уволенного сотрудника (уволен(а) ' + formatDateText(firedK.get(spKey(r.name)).date) + ').').join('\n') + '\n\nЕсли это НОВЫЙ человек — лучше нажать «Отмена» и дать имя, по которому их не спутать (например, «' + clash[0].name + ' Керамика»). Или сохранить так, а потом у уволенного нажать «✏️ Отличить».\n\nСохранить с этим именем?')) return; }
       if(mergeNotes.length && !window.confirm('Объединить сотрудников?\n\n' + mergeNotes.map(m=>'«' + m.from + '» → «' + m.name + '»').join('\n') + '\n\nВся история (мероприятия, зарплата, расходы, графики) будет записана на «' + mergeNotes.map(m=>m.name).join('», «') + '». Должности объединятся. Если у обоих был личный пароль, останется пароль того, чьё имя остаётся.\n\nОтменить это будет нельзя (только восстановлением из резервной копии).')) return;
       const btn = overlay.querySelector('#staff-save'); btn.disabled = true;
       try{ await applyStaffEdit(rows); }
@@ -31596,6 +32353,11 @@
     entry.privateByCatForecast = live.privateByCatForecast;
     entry.avgCheck = live.avgCheck; entry.avgCheckByCat = live.avgCheckByCat;
     if(isToday){ try{ entry.revItems = revItemsForMonth(dateStr.slice(0,7)); entry.revAt = new Date().toISOString(); }catch(e){} }
+    // для «Сравнения с прошлым годом»: цифры дня, какими они были в этот день (прошедший день потом не пересчитывается)
+    if(isToday){ try{
+      entry.lyLeadsDay = live.leadsTodayCount; entry.lyLeadsMtd = live.leadsMTDCount; entry.lyConvMonth = lyConvAsOf(dateStr);
+      if(Number(dateStr.slice(8,10)) >= LY_NEXT_FROM_DAY) entry.revForecastNext = computeDailyReportLive(lyNextYm(dateStr.slice(0,7)) + '-01').revenueForecastMonth;
+    }catch(e){ console.warn('ly snapshot', e); } }
     try{ revItemsPrune(state.dailyReportSnapshots); }catch(e){}
     if(state.currentRole === 'owner' && live.netProfitMonth !== null) entry.netProfitMonth = live.netProfitMonth;
     state.dailyReportSnapshots[dateStr] = entry;
@@ -36570,7 +37332,7 @@
         return;
       }
 
-      const report = { source: sourceVal, professions: professionsVal, unique: uniqueVal, rating: ratingVal, ratingComment: ratingCommentVal };
+      const report = { source: sourceVal, professions: professionsVal, unique: uniqueVal, rating: ratingVal, ratingComment: ratingCommentVal, sentAt: ((state.modal.event.masterReport||{}).sentAt) || new Date().toISOString() };
       report.hasPhoto = await applyReportPhoto(state.modal.event.id, qrPhoto.pending, (state.modal.event.masterReport||{}).hasPhoto);
       const idx = state.events.findIndex(x=>x.id===state.modal.event.id);
       if(idx>=0){
@@ -41250,6 +42012,7 @@
     { key:'close',   icon:'🌙', label:'Закрытие смены' },
     { key:'evening', icon:'✉️', label:'Вечером после смены' },
     { key:'weekly',  icon:'📅', label:'Еженедельные' },
+    { key:'rules',   icon:'🔁', label:'Автозадачи' },
   ];
   const ACL_FROM = '2026-11-24'; // с этого дня чек-лист идёт в контроль, значки календаря и аналитику
   const ACL_SPACES = ['s1','s2','s3']; // Лофт — у своего администратора, Выезд — не в доме
@@ -41297,11 +42060,18 @@
     { key:'meve',   icon:'🕡', label:'Вечерняя сверка · ЮКлиент и приложение (18:30)' },
     { key:'mclose', icon:'🌙', label:'Закрытие дня' },
     { key:'mauto',  icon:'🎯', label:'По ближайшим мероприятиям (авто)' },
+    { key:'rules',  icon:'🔁', label:'Автозадачи' },
   ];
   // ---- 🧭 отчёт старшего администратора ----
   const SA_BLOCKS = [
     { key:'scontrol', icon:'🧭', label:'Контроль мероприятий (авто)' },
     { key:'sday',     icon:'📋', label:'Задачи дня' },
+    { key:'rules',    icon:'🔁', label:'Автозадачи' },
+  ];
+  // чек-листы офиса (ассистент, маркетолог, SMM): автозадачи руководителя + разовые задачи
+  const OFFICE_BLOCKS = [
+    { key:'rules', icon:'🔁', label:'Автозадачи' },
+    { key:'oday',  icon:'📋', label:'Задачи дня' },
   ];
   const SA_DEFAULT_ITEMS = [];
   const MGR_DEFAULT_ITEMS = [
@@ -41322,10 +42092,111 @@
     admin:   { key:'admin',   label:'🗝 Администраторы', title:'Чек-лист смены администратора', tplKey:'admin-checklist-template',   stateKey:'adminChecklistTpl',   blocks: ACL_BLOCKS, defaults: ACL_DEFAULT_ITEMS, roles:['hostess','admin','owner','assistant'], push:['admin'] },
     manager: { key:'manager', label:'💼 Менеджеры',      title:'Чек-лист дня менеджера',        tplKey:'manager-checklist-template', stateKey:'managerChecklistTpl', blocks: MGR_BLOCKS, defaults: MGR_DEFAULT_ITEMS, roles:['manager','owner','assistant'], push:['owner'] },
     senior:  { key:'senior',  label:'🧭 Старший админ',  title:'Отчёт старшего администратора', tplKey:'senior-checklist-template',  stateKey:'seniorChecklistTpl',  blocks: SA_BLOCKS,  defaults: SA_DEFAULT_ITEMS,  roles:['admin','owner','assistant'], push:['owner'] },
+    assistant:{ key:'assistant', label:'📋 Ассистент',  title:'Чек-лист ассистента',          tplKey:'assistant-checklist-template', stateKey:'assistantChecklistTpl', blocks: OFFICE_BLOCKS, defaults: [], roles:['assistant','owner'], push:['owner'] },
+    marketer: { key:'marketer',  label:'📣 Маркетолог', title:'Чек-лист маркетолога',         tplKey:'marketer-checklist-template',  stateKey:'marketerChecklistTpl',  blocks: OFFICE_BLOCKS, defaults: [], roles:['marketer','owner'],  push:['owner'] },
+    smm:      { key:'smm',       label:'📸 SMM',        title:'Чек-лист SMM',                 tplKey:'smm-checklist-template',       stateKey:'smmChecklistTpl',       blocks: OFFICE_BLOCKS, defaults: [], roles:['smm','owner'],       push:['owner'] },
   };
+  // ===================== 🔁 АВТОЗАДАЧИ (руководитель формирует сам) =====================
+  // 'auto-task-rules': { items:[{ id, text, who, period, dows:[0..6], n, start, dom, date, time, mins, since, removedFrom }] }
+  // who: admin | senior | manager | assistant | marketer | smm | masters (все мастера на смене) | master:Имя
+  const ATR_WHO = [['admin','🗝 Администраторы (смена)'],['senior','🧭 Старший администратор'],['manager','💼 Менеджеры'],['assistant','📋 Ассистент'],['marketer','📣 Маркетолог'],['smm','📸 SMM'],['masters','🎨 Все мастера (в свою смену)']];
+  const ATR_PERIODS = [['daily','Каждый день'],['weekday','По будням'],['weekend','По выходным'],['weekly','По дням недели…'],['everyN','Раз в N дней…'],['monthly','Раз в месяц…'],['once','Один раз…']];
+  const ATR_MINS = [5,10,15,20,30,45,60,90,120,180,240];
+  const ATR_DOW = [[1,'Пн'],[2,'Вт'],[3,'Ср'],[4,'Чт'],[5,'Пт'],[6,'Сб'],[0,'Вс']];
+  const atrDur = (m)=> m >= 60 ? Math.floor(m/60) + ' ч' + (m%60 ? ' ' + (m%60) + ' мин' : '') : Math.round(m) + ' мин';
+  function atrItems(){ const t = state.autoTaskRules; return (t && Array.isArray(t.items)) ? t.items.filter(r=> r && r.id && String(r.text||'').trim()) : []; }
+  function atrOnDay(r, ds){
+    if(r.since && ds < r.since) return false; if(r.removedFrom && ds >= r.removedFrom) return false;
+    const d = parseDate(ds), w = d.getDay();
+    switch(r.period){
+      case 'weekday': return w >= 1 && w <= 5;
+      case 'weekend': return w === 0 || w === 6;
+      case 'weekly': return Array.isArray(r.dows) && r.dows.map(Number).includes(w);
+      case 'everyN': { const n = Math.max(1, Number(r.n)||1); const st = r.start || r.since || ds; if(ds < st) return false; return Math.round((parseDate(ds) - parseDate(st)) / 86400000) % n === 0; }
+      case 'monthly': { const dom = Math.min(31, Math.max(1, Number(r.dom)||1)); const dim = new Date(d.getFullYear(), d.getMonth()+1, 0).getDate(); return d.getDate() === Math.min(dom, dim); }
+      case 'once': return ds === r.date;
+      default: return true;
+    }
+  }
+  function atrPeriodLabel(r){
+    switch(r.period){
+      case 'weekday': return 'по будням'; case 'weekend': return 'по выходным';
+      case 'weekly': return 'по ' + ATR_DOW.filter(([k])=> (r.dows||[]).map(Number).includes(k)).map(x=> x[1].toLowerCase()).join(', ');
+      case 'everyN': return Number(r.n) > 1 ? 'раз в ' + r.n + ' ' + pluralRu(Number(r.n),'день','дня','дней') : 'каждый день';
+      case 'monthly': return (Number(r.dom)||1) + '-го числа каждого месяца';
+      case 'once': return 'разово, ' + (r.date ? r.date.slice(8,10) + '.' + r.date.slice(5,7) : '');
+      default: return 'каждый день';
+    }
+  }
+  function atrHint(r){ return '🔁 ' + atrPeriodLabel(r) + (Number(r.mins) ? ' · ⏱ ' + atrDur(Number(r.mins)) : ''); }
+  function aclRuleTasks(ds, list){
+    const pf = aclIdPfx(list);
+    return atrItems().filter(r=> r.who === list && atrOnDay(r, ds)).map(r=> ({ id: pf + 'rule|' + r.id + '|' + ds, ds, itemId: 'rule:' + r.id, block:'rules', text: r.text, hint: atrHint(r), time: r.time || '', auto:'', rule: true, mins: Number(r.mins)||0 }));
+  }
+  async function saveAutoTaskRules(){ return await storageSetWithRetry('auto-task-rules', JSON.stringify(state.autoTaskRules || { items: [] })); }
+  function openAutoTaskRulesEditor(){
+    if(state.currentRole !== 'owner') return;
+    document.querySelectorAll('#atr-overlay').forEach(x=> x.remove());
+    const wrap = document.createElement('div'); wrap.id = 'atr-overlay'; wrap.className = 'ts-overlay'; document.body.appendChild(wrap);
+    const all = JSON.parse(JSON.stringify((state.autoTaskRules && state.autoTaskRules.items) || []));
+    const draft = all.filter(r=> !r.removedFrom || r.removedFrom > todayStr());
+    const removed = [];
+    let filter = '';
+    const masters = (state.hostsList||[]).slice().sort((a,b)=> a.localeCompare(b,'ru'));
+    const close = ()=>{ wrap.remove(); render(); };
+    wrap.onclick = (e)=>{ if(e.target === wrap) close(); };
+    const whoOpts = (v)=> ATR_WHO.map(([k,l])=> `<option value="${k}" ${v===k?'selected':''}>${l}</option>`).join('') + (masters.length ? `<optgroup label="Конкретный мастер">${masters.map(n=> `<option value="master:${escapeHtml(n)}" ${v==='master:'+n?'selected':''}>🎨 ${escapeHtml(n)}</option>`).join('')}</optgroup>` : '');
+    const draw = ()=>{
+      const rows = draft.map((r,i)=> ({ r, i })).filter(({r})=> !filter || r.who === filter || (filter === 'masters' && String(r.who||'').startsWith('master')));
+      wrap.innerHTML = `<div class="mday-modal" style="max-width:980px;">
+        <div class="mday-head"><div class="mday-ttl"><div class="mday-name">🔁 Автозадачи сотрудников</div><div class="mday-sub">Сами появляются в чек-листе нужного сотрудника по расписанию</div></div><button class="mday-x" data-x>×</button></div>
+        <div style="padding:14px 18px 18px;">
+          <div style="font-size:12px;color:var(--ink-soft);line-height:1.5;margin-bottom:10px;">Название — что сделать. Кому — чей чек-лист (у мастеров — в их смену). Периодичность — когда появляется. Время — к какому часу (необязательно). Продолжительность — сколько займёт. Задача появляется с сегодняшнего дня; удалённая пропадает с сегодняшнего дня, прошлые дни не меняются.</div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;"><button class="btn ${!filter?'btn-primary':'btn-ghost'} atr-f" data-f="" style="padding:3px 10px;font-size:12px;">Все · ${draft.length}</button>${ATR_WHO.map(([k,l])=>{ const n = draft.filter(r=> r.who === k || (k === 'masters' && String(r.who||'').startsWith('master'))).length; return n ? `<button class="btn ${filter===k?'btn-primary':'btn-ghost'} atr-f" data-f="${k}" style="padding:3px 10px;font-size:12px;">${l.split(' (')[0]} · ${n}</button>` : ''; }).join('')}</div>
+          ${rows.length ? rows.map(({r,i})=> `<div class="atr-row">
+            <input type="text" data-k="text" data-i="${i}" value="${escapeHtml(r.text||'')}" placeholder="Название задачи" class="atr-text">
+            <select data-k="who" data-i="${i}" title="Кому">${whoOpts(r.who)}</select>
+            <select data-k="period" data-i="${i}" title="Периодичность">${ATR_PERIODS.map(([k,l])=> `<option value="${k}" ${(r.period||'daily')===k?'selected':''}>${l}</option>`).join('')}</select>
+            ${r.period === 'weekly' ? `<span class="atr-dows">${ATR_DOW.map(([k,l])=> `<label><input type="checkbox" data-dow="${k}" data-i="${i}" ${(r.dows||[]).map(Number).includes(k)?'checked':''}>${l}</label>`).join('')}</span>` : ''}
+            ${r.period === 'everyN' ? `<span class="atr-x">каждые <input type="number" min="2" max="90" data-k="n" data-i="${i}" value="${escapeHtml(String(r.n||2))}" style="width:56px;"> дн., начиная с <input type="date" data-k="start" data-i="${i}" value="${escapeHtml(r.start||todayStr())}"></span>` : ''}
+            ${r.period === 'monthly' ? `<span class="atr-x"><input type="number" min="1" max="31" data-k="dom" data-i="${i}" value="${escapeHtml(String(r.dom||1))}" style="width:56px;">-го числа</span>` : ''}
+            ${r.period === 'once' ? `<span class="atr-x"><input type="date" data-k="date" data-i="${i}" value="${escapeHtml(r.date||todayStr())}"></span>` : ''}
+            <span class="atr-x">к <input type="time" data-k="time" data-i="${i}" value="${escapeHtml(r.time||'')}" title="К какому времени (необязательно)"></span>
+            <select data-k="mins" data-i="${i}" title="Продолжительность">${ATR_MINS.map(m=> `<option value="${m}" ${Number(r.mins||15)===m?'selected':''}>⏱ ${atrDur(m)}</option>`).join('')}</select>
+            <button class="btn btn-ghost" data-rm="${i}" title="Удалить" style="padding:3px 9px;">✕</button>
+          </div>`).join('') : '<div class="mday-empty">Автозадач пока нет — добавьте первую.</div>'}
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;"><button class="btn btn-ghost" id="atr-add">＋ Автозадача</button></div>
+          <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px;"><button class="btn btn-ghost" data-x>Отмена</button><button class="btn btn-primary" id="atr-save">Сохранить</button></div>
+        </div></div>`;
+      wrap.querySelectorAll('[data-x]').forEach(x=> x.onclick = close);
+      wrap.querySelectorAll('.atr-f').forEach(b=> b.onclick = ()=>{ filter = b.dataset.f; draw(); });
+      wrap.querySelectorAll('[data-k]').forEach(el=>{ const h = ()=>{ const r = draft[+el.dataset.i]; if(!r) return; const k = el.dataset.k; r[k] = ['n','dom','mins'].includes(k) ? Number(el.value) : el.value; if(k === 'period'){ if(r.period === 'weekly' && !(r.dows||[]).length) r.dows = [parseDate(todayStr()).getDay()]; draw(); } };
+        if(el.tagName === 'SELECT') el.onchange = h; else el.oninput = h; });
+      wrap.querySelectorAll('[data-dow]').forEach(cb=> cb.onchange = ()=>{ const r = draft[+cb.dataset.i]; if(!r) return; const k = Number(cb.dataset.dow); const set = new Set((r.dows||[]).map(Number)); if(cb.checked) set.add(k); else set.delete(k); r.dows = [...set]; });
+      wrap.querySelectorAll('[data-rm]').forEach(b=> b.onclick = ()=>{ const r = draft.splice(+b.dataset.rm, 1)[0]; if(r && r.since && r.since < todayStr()) removed.push(r); draw(); });
+      wrap.querySelector('#atr-add').onclick = ()=>{ draft.push({ id: 'r' + uid(), text:'', who: filter && filter !== 'masters' ? filter : (filter === 'masters' ? 'masters' : 'admin'), period:'daily', dows:[], n:7, start: todayStr(), dom:1, date: todayStr(), time:'', mins:15, since: todayStr() }); draw(); const ins = wrap.querySelectorAll('.atr-text'); if(ins.length) ins[ins.length-1].focus(); };
+      wrap.querySelector('#atr-save').onclick = async ()=>{
+        const bad = draft.find(r=> String(r.text||'').trim() && r.period === 'weekly' && !(r.dows||[]).length);
+        if(bad){ showToast('У задачи «' + bad.text + '» выберите дни недели', 'error'); return; }
+        const today = todayStr();
+        const keep = draft.filter(r=> String(r.text||'').trim()).map(r=> ({ ...r, text: String(r.text).trim(), since: r.since || today }));
+        // правка задачи, которая уже шла раньше: старую версию закрываем вчерашним днём, новая — с сегодня (прошлые дни не меняются)
+        const prevById = new Map(all.map(r=> [r.id, r]));
+        const out = [...all.filter(r=> r.removedFrom && r.removedFrom <= today)];
+        keep.forEach(r=>{ const old = prevById.get(r.id); const same = old && JSON.stringify({ ...old, removedFrom: undefined }) === JSON.stringify({ ...r, removedFrom: undefined });
+          if(old && !same && old.since && old.since < today){ out.push({ ...old, removedFrom: today }); out.push({ ...r, id: 'r' + uid(), since: today, prevId: old.id }); }
+          else out.push(r); });
+        removed.forEach(r=> out.push({ ...r, removedFrom: today }));
+        state.autoTaskRules = { items: out };
+        close();
+        try{ await saveAutoTaskRules(); showToast('Автозадачи сохранены'); recordAction('Автозадачи обновлены', keep.length + ' ' + pluralRu(keep.length,'задача','задачи','задач'), { silent:true }); }catch(e){ showToast('Не удалось сохранить автозадачи', 'error'); }
+      };
+    };
+    draw();
+  }
   const aclListsForRole = (role)=> Object.values(ACL_LISTS).filter(l=> l.roles.includes(role)).map(l=> l.key);
   function aclCurList(){ const ls = aclListsForRole(state.currentRole); if(ls.includes(state.aclList)) return state.aclList; const own = aclOwnList(state.currentRole); return ls.includes(own) ? own : (ls[0] || 'admin'); }
-  const aclIdPfx = (list)=> list === 'manager' ? 'mgr|' : (list === 'senior' ? 'sa|' : '');
+  const aclIdPfx = (list)=> ({ manager:'mgr|', senior:'sa|', assistant:'as|', marketer:'mk|', smm:'smm|' })[list] || '';
   const aclMarkOf = (m, list)=> (m.list || 'admin') === list;
   const ACL_DAYS = [['all','Каждый день'],['weekday','Будни'],['weekend','Выходные'],['1','Пн'],['2','Вт'],['3','Ср'],['4','Чт'],['5','Пт'],['6','Сб'],['0','Вс']];
   // дата с днём недели: «Вт, 24 ноября 2026» (full — «Вторник, 24 ноября 2026»)
@@ -41390,6 +42261,7 @@
   function aclShiftPeople(ds, list){
     if(list === 'manager'){ const n = String((state.managerShifts||{})[ds] || '').trim(); return n ? [{ name:n, start:'', end:'' }] : []; }
     if(list === 'senior') return aclShiftPeople(ds, 'admin').filter(p=> p.senior);
+    if(['assistant','marketer','smm'].includes(list)) return [];
     const s = (state.hostessShifts||{})[ds] || {}; const out = [];
     try{ shiftDefsForDate(ds).forEach(def=>{ const en = normalizeShiftEntry(s[def.key], def); if(en && en.name) out.push({ name: en.name, start: en.start, end: en.end, senior: !!def.senior }); }); }catch(e){}
     return out;
@@ -41449,6 +42321,7 @@
       if(it.block === 'event') evs.forEach(e=> push({ id: ds + '|' + it.id + '|' + e.id, ds, itemId: it.id, eventId: e.id, event: e, block:'event', text: it.text, hint: it.hint || '', offset: it.offset, time: '', auto: it.auto || '', tpl: it }));
       else push({ id: pf + ds + '|' + it.id, ds, itemId: it.id, block: it.block, text: it.text, hint: it.hint || '', time: it.time || '', auto: it.auto || '', tpl: it });
     });
+    try{ aclRuleTasks(ds, list).forEach(push); }catch(e){ console.warn('rule tasks', e); }
     marks.filter(m=> m.custom && !m.deleted && String(m.text||'').trim()).forEach(m=> push({ id: m.id, ds, block: m.block || (aclBlocksFor(list, ds)[0] || aclBlocksAll(list)[0]).key, text: m.text, hint: m.hint || '', time: m.time || '', custom: true }));
     try{ aclAutoTasks(ds, list).forEach(base=>{ const t = aclAutoPrepState({ ...base, list }); if(!t.hiddenDone) out.push(t); }); }catch(e){ console.warn('auto tasks', e); }
     return out.filter(t=> aclBlockOn(list, t.block, ds));
@@ -41645,7 +42518,7 @@
     return aclTasks(ds, 'admin').filter(t=> ['during','close'].includes(t.block) && !t.done && !t.notDone && !['cash-close','tochka'].includes(t.auto));
   }
   // свой чек-лист роли: админ смены и старший админ — админский, менеджер — менеджерский
-  function aclOwnList(role){ return role === 'hostess' ? 'admin' : (role === 'admin' ? 'senior' : (role === 'manager' ? 'manager' : null)); }
+  function aclOwnList(role){ return role === 'hostess' ? 'admin' : (role === 'admin' ? 'senior' : (['manager','assistant','marketer','smm'].includes(role) ? role : null)); }
   function aclOverdueOwn(role){ const l = aclOwnList(role); if(!l || todayStr() < ACL_FROM) return 0; try{ return aclStats(todayStr(), l).overdue; }catch(e){ return 0; } }
   function aclAlert(){
     const n = aclOverdueOwn(state.currentRole); if(!n) return null;
@@ -41945,7 +42818,7 @@
     return `<div class="acl-row acl-${st}" data-acl-id="${escapeHtml(t.id)}">
       <button class="acl-check" data-acl-toggle="${escapeHtml(t.id)}" title="${t.done ? 'Снять отметку' : 'Отметить выполненным'}" ${t.done && !t.manual ? 'disabled' : ''}>${t.done ? '✓' : (t.notDone ? '✕' : '')}</button>
       <div class="acl-body">
-        <div class="acl-text">${escapeHtml(t.text)}${aclRedirectSuffix(t.text, t.ds)}${t.custom ? ' <span class="acl-tag">разово</span>' : ''}</div>
+        <div class="acl-text">${escapeHtml(t.text)}${aclRedirectSuffix(t.text, t.ds)}${t.custom ? ' <span class="acl-tag">разово</span>' : ''}${t.rule ? ' <span class="acl-tag">авто</span>' : ''}</div>
         ${t.hint ? `<div class="acl-hint">${escapeHtml(t.hint)}</div>` : ''}
         <div class="acl-meta">${meta}</div>
         ${aclExtraHtml(t)}
@@ -41961,7 +42834,8 @@
       <div class="acl-actions">
         ${!t.done && !t.notDone ? `<button class="acl-mini-btn" data-acl-nd="${escapeHtml(t.id)}" title="Не получилось сделать">не сделано</button>` : ''}
         ${t.notDone ? `<button class="acl-mini-btn" data-acl-reopen="${escapeHtml(t.id)}">вернуть</button>` : ''}
-        ${edit && !t.prepAuto ? `<button class="acl-mini-btn" data-acl-edit="${escapeHtml(t.id)}" title="Редактировать">✎</button><button class="acl-mini-btn" data-acl-del="${escapeHtml(t.id)}" title="Удалить">🗑</button>` : ''}
+        ${edit && t.rule ? `<button class="acl-mini-btn" data-acl-rules title="Изменить автозадачу">🔁 ✎</button>` : ''}
+        ${edit && !t.prepAuto && !t.rule ? `<button class="acl-mini-btn" data-acl-edit="${escapeHtml(t.id)}" title="Редактировать">✎</button><button class="acl-mini-btn" data-acl-del="${escapeHtml(t.id)}" title="Удалить">🗑</button>` : ''}
       </div>
     </div>`;
   }
@@ -41977,6 +42851,7 @@
     return `<div class="analytics-wrap acl-wrap">
       <h2 style="font-family:var(--font-display);margin:18px 0 4px;">✅ ${escapeHtml(L.title)}</h2>
       <div class="acl-sub" style="margin-bottom:12px;">${list === 'admin' ? 'По регламенту смены администратора. Галочку ставит любой админ на смене' : (list === 'senior' ? 'Контроль мероприятий и задачи старшего администратора. Галочку ставит старший администратор' : 'Ежедневные дела менеджера по продажам. Галочку ставит менеджер')}, ассистент может закрыть пункты при аврале — у каждой отметки видно, кто и во сколько её поставил. Не получилось — нажмите «не сделано» и напишите почему, ${list === 'admin' ? 'старший администратор' : 'руководитель'} получит уведомление.</div>
+      ${state.currentRole === 'owner' ? `<div style="margin-bottom:8px;"><button class="btn btn-ghost" data-acl-rules>🔁 Автозадачи сотрудников${atrItems().filter(r=> !r.removedFrom || r.removedFrom > todayStr()).length ? ' · ' + atrItems().filter(r=> !r.removedFrom || r.removedFrom > todayStr()).length : ''}</button></div>` : ''}
       ${listTabs}
       ${tabs}
       ${tab === 'control' ? aclControlHtml(list) : aclDayHtml(ds, list)}
@@ -41987,7 +42862,7 @@
     const pct = s.total ? Math.round(s.done / s.total * 100) : 0;
     const blocksHtml = aclBlocksFor(list, ds).map(b=>{
       const list = ts.filter(t=> t.block === b.key);
-      const addBtn = aclCanEdit() ? (f.type === 'add' && f.block === b.key ? aclTaskForm(null, b.key) : `<button class="acl-add" data-acl-add="${b.key}">＋ Добавить задачу</button>`) : '';
+      const addBtn = aclCanEdit() ? (b.key === 'rules' ? `<button class="acl-add" data-acl-rules>🔁 Настроить автозадачи</button>` : (f.type === 'add' && f.block === b.key ? aclTaskForm(null, b.key) : `<button class="acl-add" data-acl-add="${b.key}">＋ Добавить задачу</button>`)) : '';
       if(!list.length && !aclCanEdit()) return '';
       let inner = '';
       if(b.key === 'event'){
@@ -42076,6 +42951,7 @@
     $$('[data-acl-copymsg]').forEach(b=> b.onclick = async ()=>{ await prepLoadTpl(); const e = (state.events||[]).find(x=> x.id === b.dataset.aclCopymsg); if(!e) return; await copyTextSafe(prepBuildLetter(e)); showToast('Текст скопирован — вставьте в диалог с клиентом'); });
     $$('[data-acl-msgsent]').forEach(b=> b.onclick = ()=> openPrepLetter(b.dataset.aclMsgsent)); // окно письма: там же отметить, куда написали
     $$('[data-acl-openev]').forEach(b=> b.onclick = ()=>{ const ev = (state.events||[]).find(x=> x.id === b.dataset.aclOpenev); if(ev) requireUnlock(()=>{ state.modal = { type:'event', event:{ ...ev }, isNew:false, keepAll:true }; render(); }); });
+    $$('[data-acl-rules]').forEach(b=> b.onclick = ()=> openAutoTaskRulesEditor());
     $$('[data-acl-list]').forEach(b=> b.onclick = ()=>{ state.aclList = b.dataset.aclList; state.aclForm = null; render(); });
     $$('[data-acl-tab]').forEach(b=> b.onclick = ()=>{ state.aclTab = b.dataset.aclTab; state.aclForm = null; render(); });
     $$('[data-acl-goday]').forEach(r=> r.onclick = ()=>{ state.aclTab = 'day'; go(r.dataset.aclGoday); });
@@ -42962,6 +43838,7 @@
   const MDT_SYS = {
     tpl:  { label:'Шаблон смены',   icon:'🔁', color:'#5E6B3A', bg:'#EEF0E4' },
     auto: { label:'Автоматически',  icon:'🤖', color:'#555',    bg:'#ECECEC' },
+    rule: { label:'Автозадача',     icon:'🔁', color:'#5E6B3A', bg:'#EEF0E4' },
   };
   const MDT_TEMPLATES = {
     owner:    ['Подготовить материалы к МК', 'Ревизия материалов в мастерской', 'Навести порядок в зоне МК'],
@@ -43015,6 +43892,12 @@
       .map(it=> ({ id: 'tpl:' + it.id + ':' + mdtShiftKey(ds, slot, master), ds, slot, master, text: it.text, mins: Number(it.mins)||0,
         time: it.when === 'start' ? a : (it.when === 'end' ? b : (it.when === 'time' ? (it.time||'') : '')), authorRole:'tpl', virtual:true }));
   }
+  // ---- 🔁 автозадачи руководителя для мастеров (в их смену) ----
+  function mdtRuleTasks(ds, slot, master){
+    let items = []; try{ items = atrItems(); }catch(e){ return []; }
+    return items.filter(r=> (r.who === 'masters' || (String(r.who||'').startsWith('master:') && mdtNorm(r.who.slice(7)) === mdtNorm(master))) && atrOnDay(r, ds))
+      .map(r=> ({ id: 'rule:' + r.id + ':' + mdtShiftKey(ds, slot, master), ds, slot, master, text: r.text, mins: Number(r.mins)||0, time: r.time || '', authorRole:'rule', virtual:true, note: atrHint(r) }));
+  }
   // ---- 🤖 автозадачи из других разделов (выполнены сами, когда причина ушла) ----
   function mdtAutoTasks(ds, slot, master){
     const out = []; const evs = mdtEvents(ds, slot, master).filter(x=> x.inSlot); const today = todayStr();
@@ -43049,15 +43932,15 @@
   function mdtAllTasks(ds, slot, master){
     const all = (state.masterDayTasks||[]).filter(t=> t && t.ds === ds && t.slot === slot && mdtNorm(t.master) === mdtNorm(master));
     const byId = new Map(all.map(t=> [t.id, t]));
-    const virt = [...mdtTplTasks(ds, slot, master), ...mdtAutoTasks(ds, slot, master)].filter(v=>{ const s = byId.get(v.id); return !(s && s.deleted); })
+    const virt = [...mdtTplTasks(ds, slot, master), ...mdtRuleTasks(ds, slot, master), ...mdtAutoTasks(ds, slot, master)].filter(v=>{ const s = byId.get(v.id); return !(s && s.deleted); })
       .map(v=>{ const s = byId.get(v.id); if(!s) return { ...v, done: !!v.autoDone, doneBy: v.autoDone ? 'автоматически' : '' };
         return { ...v, ...s, text: v.text, time: s.time || v.time, virtual:true, autoDone: v.autoDone, done: !!(s.done || (v.autoDone && !s.notDone)) }; });
     const virtIds = new Set(virt.map(v=> v.id));
-    const own = all.filter(t=> !t.deleted && !virtIds.has(t.id) && !/^(tpl|auto):/.test(t.id));
+    const own = all.filter(t=> !t.deleted && !virtIds.has(t.id) && !/^(tpl|auto|rule):/.test(t.id));
     return [...own, ...virt];
   }
   // срок задачи: дата слота + «к ЧЧ:ММ», а без времени — конец слота
-  function mdtDue(t){ const tm = t.time || String(t.slot||'').split('-')[1] || '22:00'; return new Date(t.ds + 'T' + (/^\d\d:\d\d$/.test(tm) ? tm : '22:00') + ':00'); }
+  function mdtDue(t){ const tm = t.timeTo || t.time || String(t.slot||'').split('-')[1] || '22:00'; return new Date(t.ds + 'T' + (/^\d\d:\d\d$/.test(tm) ? tm : '22:00') + ':00'); }
   function mdtStatus(t){ if(t.notDone) return 'notdone'; if(t.done) return 'done'; return mdtDue(t) < new Date() ? 'overdue' : 'open'; }
   // запись/обновление задачи в хранилище (шаблонные и авто «материализуются» при первой отметке)
   function mdtUpsert(task, patch){
@@ -43204,10 +44087,10 @@
         ${rows.map(r=> tr(r)).join('')}${rows.length > 1 ? tr(T, true) : ''}</table></div>` : '<div class="host-empty">В этом месяце смен и задач нет.</div>'}
       ${roleMix.length ? `<div style="font-size:12.5px;margin-top:10px;">Откуда задачи: ${roleMix.map(x=> `${lbl(x.k).icon||''} ${escapeHtml(lbl(x.k).label||x.k)} — ${x.n}`).join(' · ')}</div>` : ''}
       ${overdueList.length ? `<div style="margin-top:12px;"><b style="font-size:13px;color:#B4532A;">⚠ Просроченные задачи (${overdueList.length})</b>
-        <div style="font-size:12.5px;line-height:1.7;margin-top:4px;">${overdueList.sort((a,b)=> String(b.ds).localeCompare(String(a.ds))).slice(0, 30).map(t=> `${link(t)} — ${escapeHtml(t.text)} <span style="color:var(--ink-soft);">(${escapeHtml(lbl(t.authorRole).label || '')}${t.time ? ', к ' + escapeHtml(t.time) : ''})</span>`).join('<br>')}</div></div>` : ''}
+        <div style="font-size:12.5px;line-height:1.7;margin-top:4px;">${overdueList.sort((a,b)=> String(b.ds).localeCompare(String(a.ds))).slice(0, 30).map(t=> `${link(t)} — ${escapeHtml(t.text)} <span style="color:var(--ink-soft);">(${escapeHtml(lbl(t.authorRole).label || '')}${t.time ? (t.timeTo ? ', ' + escapeHtml(t.time) + '–' + escapeHtml(t.timeTo) : ', к ' + escapeHtml(t.time)) : ''})</span>`).join('<br>')}</div></div>` : ''}
       ${notDoneList.length ? `<div style="margin-top:12px;"><b style="font-size:13px;">✕ Не сделано — причины (${notDoneList.length})</b>
         <div style="font-size:12.5px;line-height:1.7;margin-top:4px;">${notDoneList.sort((a,b)=> String(b.ds).localeCompare(String(a.ds))).slice(0, 30).map(t=> `${link(t)} — ${escapeHtml(t.text)}: <i>${escapeHtml(t.reason || 'причина не указана')}</i>`).join('<br>')}</div></div>` : ''}
-    </div>`;
+    </div>${(()=>{ try{ return seniorMasterBonusHtml(c.getFullYear() + '-' + String(c.getMonth()+1).padStart(2,'0')); }catch(e){ console.warn('smb html', e); return ''; } })()}`;
   }
 
   // ---------- 🔁 редактор шаблона смены ----------
@@ -43257,7 +44140,7 @@
     document.querySelectorAll('#mday-overlay').forEach(x=> x.remove());
     const wrap = document.createElement('div'); wrap.id = 'mday-overlay'; wrap.className = 'ts-overlay';
     document.body.appendChild(wrap);
-    const ui = { ds, slot, master, time:'', text:'', mins:0, needPhoto:false, open:'' };
+    const ui = { ds, slot, master, time:'', timeTo:'', text:'', mins:0, needPhoto:false, open:'' };
     const close = ()=>{ wrap.remove(); if(state.view === 'masters' || state.view === 'today') render(); };
     wrap.onclick = (e)=>{ if(e.target === wrap) close(); };
     const save = async ()=>{ try{ await saveMasterDayTasks(); }catch(e){ showToast('Не удалось сохранить', 'error'); } };
@@ -43280,8 +44163,15 @@
       const isMe = mdtNorm(msMyName()) === mdtNorm(master);
       const canTick = canAdd || isMe;
       const space = (e)=> (getSpace(e.spaceId)||{});
-      const timeOpts = (()=>{ const o = ['<option value="">в течение слота</option>']; for(let m = s0; m < s1; m += 30) o.push(`<option value="${mdtHM(m)}" ${ui.time===mdtHM(m)?'selected':''}>к ${mdtHM(m)}</option>`); return o.join(''); })();
-      const taskMarks = tasks.filter(t=> mdtMin(t.time) !== null && mdtMin(t.time) >= s0 && mdtMin(t.time) <= s1);
+      const timeOpts = (()=>{ const o = ['<option value="">в течение слота</option>']; for(let m = s0; m < s1; m += 30) o.push(`<option value="${mdtHM(m)}" ${ui.time===mdtHM(m)?'selected':''}>с ${mdtHM(m)}</option>`); return o.join(''); })();
+      const toOpts = (()=>{ const f = mdtMin(ui.time); if(f === null) return ''; const o = []; for(let m = f + 30; m <= s1; m += 30) o.push(`<option value="${mdtHM(m)}" ${ui.timeTo===mdtHM(m)?'selected':''}>до ${mdtHM(m)}</option>`); return o.join(''); })();
+      // задачи с периодом «с … до …» — блоком на шкале рядом с МК; старые «к времени» — флажком
+      const taskBlocks = tasks.filter(t=> t.timeTo && mdtMin(t.time) !== null && mdtMin(t.timeTo) !== null && mdtMin(t.timeTo) > s0 && mdtMin(t.time) < s1)
+        .map(t=> ({ t, a: Math.max(s0, mdtMin(t.time)), b: Math.min(s1, mdtMin(t.timeTo)) }));
+      const taskMarks = tasks.filter(t=> !t.timeTo && mdtMin(t.time) !== null && mdtMin(t.time) >= s0 && mdtMin(t.time) <= s1);
+      const ovl = (a1, b1, a2, b2)=> a1 < b2 && a2 < b1;
+      const evSplit = (x)=> taskBlocks.some(k=> ovl(x.st, x.en, k.a, k.b));
+      const blkSplit = (k)=> inS.some(x=> ovl(x.st, x.en, k.a, k.b));
       const badge = (t)=> MDT_ROLES[t.authorRole] || MDT_SYS[t.authorRole] || { label: ROLE_LABELS[t.authorRole] || '', icon:'•', color:'#666', bg:'#eee' };
       const taskHtml = (t)=>{ const R = badge(t); const st = mdtStatus(t);
         const mine = (t.authorRole === role && (!t.author || t.author === mdtMe())) || role === 'owner';
@@ -43291,8 +44181,8 @@
           ${t.note ? `<div class="n">${escapeHtml(t.note)}</div>` : ''}
           <div class="m">
             <span class="r" style="color:${R.color};background:${R.bg};">${R.icon} ${escapeHtml(R.label)}${t.author && t.author !== R.label ? ' · ' + escapeHtml(t.author) : ''}</span>
-            ${t.time ? `<span class="tm">⏰ к ${escapeHtml(t.time)}</span>` : ''}
-            ${Number(t.mins) ? `<span class="tm">⏱ ${mdtDur(Number(t.mins))}</span>` : ''}
+            ${t.time ? `<span class="tm">⏰ ${t.timeTo ? escapeHtml(t.time) + '–' + escapeHtml(t.timeTo) : 'к ' + escapeHtml(t.time)}</span>` : ''}
+            ${Number(t.mins) && !t.timeTo ? `<span class="tm">⏱ ${mdtDur(Number(t.mins))}</span>` : ''}
             ${t.needPhoto ? `<span class="tm" title="Нужно фото-подтверждение">📷 нужно фото</span>` : ''}
             ${st === 'overdue' ? `<span class="late">просрочено</span>` : ''}
             ${t.done ? `<span class="ok">✓ ${escapeHtml(t.doneBy||'')}${t.doneAt ? ' · ' + escapeHtml(new Date(t.doneAt).toLocaleString('ru-RU', { day:'2-digit', month:'2-digit', hour:'2-digit', minute:'2-digit' })) : ''}</span>` : ''}
@@ -43315,8 +44205,8 @@
           </div>` : ''}
         </div>`; };
       const groups = [
-        ['Задачи', tasks.filter(t=> MDT_ROLES[t.authorRole] || !['tpl','auto'].includes(t.authorRole))],
-        ['🔁 Стандарт смены', tasks.filter(t=> t.authorRole === 'tpl')],
+        ['Задачи', tasks.filter(t=> MDT_ROLES[t.authorRole] || !['tpl','auto','rule'].includes(t.authorRole))],
+        ['🔁 Стандарт смены и автозадачи', tasks.filter(t=> t.authorRole === 'tpl' || t.authorRole === 'rule')],
         ['🤖 Из других разделов', tasks.filter(t=> t.authorRole === 'auto')],
       ].filter(g=> g[1].length);
       wrap.innerHTML = `<div class="mday-modal">
@@ -43342,8 +44232,11 @@
               ${hours.map(h=> `<div class="mday-hr" style="top:${top(h)}px;"><span>${mdtHM(h)}</span></div>`).join('')}
               ${free.map(p=> `<div class="mday-free" style="top:${top(p[0])}px;height:${Math.max(14, top(p[1]) - top(p[0]))}px;"><span>свободно ${mdtHM(p[0])}–${mdtHM(p[1])}</span></div>`).join('')}
               ${inS.map(x=>{ const st = Math.max(s0, x.st), en = Math.min(s1, x.en); const sp = space(x.e); const col = sp.color || '#75804F';
-                return `<div class="mday-ev" data-eid="${escapeHtml(x.e.id)}" style="top:${top(st)}px;height:${Math.max(22, top(en) - top(st))}px;border-left-color:${col};" title="Открыть мероприятие">
+                return `<div class="mday-ev" data-eid="${escapeHtml(x.e.id)}" style="top:${top(st)}px;height:${Math.max(22, top(en) - top(st))}px;border-left-color:${col};${evSplit(x) ? 'right:50%;' : ''}" title="Открыть мероприятие">
                   <b>${mdtHM(x.st)}–${mdtHM(x.en)}</b> ${escapeHtml(x.e.title||'МК')}<div>${sp.name ? escapeHtml(sp.name) + ' · ' : ''}👥 ${Number(x.e.guests)||0}${x.e.status === 'tentative' ? ' · частник' : ''}${isCinemaEvent(x.e.title) ? ' · 🎬 ' + escapeHtml(eventFilm(x.e) || 'фильм не поставлен') : ''}</div></div>`; }).join('')}
+              ${taskBlocks.map(k=>{ const t = k.t; const R = badge(t); const st = mdtStatus(t); const h = Math.max(22, top(k.b) - top(k.a));
+                return `<div class="mday-tblk ${st}" data-tblk="${escapeHtml(t.id)}" style="top:${top(k.a)}px;height:${h}px;background:${R.bg};border-color:${R.color};color:#171512;${blkSplit(k) ? 'left:calc(50% + 4px);' : ''}" title="${escapeHtml(t.text)}">
+                  <b>${t.done ? '✓' : '📋'} ${escapeHtml(t.time)}–${escapeHtml(t.timeTo)}</b> <span class="tx">${escapeHtml(t.text)}</span>${h >= 40 ? `<span class="w">${R.icon} ${escapeHtml(R.label)}${st === 'overdue' ? ' · просрочено' : ''}</span>` : ''}</div>`; }).join('')}
               ${taskMarks.map(t=> `<div class="mday-tmark${t.done?' done':''}" style="top:${top(mdtMin(t.time))}px;" title="${escapeHtml(t.text)}">${t.done ? '✓' : '◆'} ${escapeHtml(t.time)} ${escapeHtml(String(t.text).slice(0, 28))}</div>`).join('')}
             </div>
             ${outS.length ? `<div class="mday-out">Вне слота: ${outS.map(x=> `<a href="#" data-eid="${escapeHtml(x.e.id)}">${mdtHM(x.st)} ${escapeHtml(x.e.title||'МК')}</a>`).join(', ')}</div>` : ''}
@@ -43351,12 +44244,13 @@
             ${!inS.length ? `<div class="mday-out">На этот слот мастер-классов у мастера нет — весь слот свободен под задачи.</div>` : ''}
           </div>
           <div class="mday-tasks">
-            <div class="mday-cap" style="display:flex;justify-content:space-between;align-items:center;">Чек-лист на смену${mdtCanEditTpl() ? `<button class="mday-tplbtn" id="mday-tpl">🔁 Шаблон смены</button>` : ''}</div>
+            <div class="mday-cap" style="display:flex;justify-content:space-between;align-items:center;">Чек-лист на смену<span style="display:flex;gap:6px;">${state.currentRole === 'owner' ? `<button class="mday-tplbtn" id="mday-atr">🔁 Автозадачи</button>` : ''}${mdtCanEditTpl() ? `<button class="mday-tplbtn" id="mday-tpl">🔁 Шаблон смены</button>` : ''}</span></div>
             ${groups.length ? groups.map(([g, list])=> `${groups.length > 1 ? `<div class="mday-grp">${g} · ${list.filter(t=>t.done).length}/${list.length}</div>` : ''}${list.map(taskHtml).join('')}`).join('') : `<div class="mday-empty">Задач пока нет.${canAdd ? ' Добавьте ниже — мастер увидит их в своём дне.' : ''}</div>`}
             ${canAdd ? `<div class="mday-add">
               <div class="mday-add-who" style="color:${MDT_ROLES[role].color};">${MDT_ROLES[role].icon} Задача от: ${escapeHtml(MDT_ROLES[role].label)}</div>
               <textarea id="mday-text" rows="2" placeholder="Что сделать мастеру на этой смене…">${escapeHtml(ui.text)}</textarea>
-              <div class="mday-add-row"><select id="mday-time">${timeOpts}</select><select id="mday-mins" title="Сколько займёт">${MDT_MINS.map(m=> `<option value="${m}" ${ui.mins===m?'selected':''}>${m ? '⏱ ' + mdtDur(m) : '⏱ время не знаю'}</option>`).join('')}</select></div>
+              <div class="mday-add-row"><select id="mday-time">${timeOpts}</select>${ui.time ? `<select id="mday-to" title="До какого времени">${toOpts}</select>` : `<select id="mday-mins" title="Сколько займёт">${MDT_MINS.map(m=> `<option value="${m}" ${ui.mins===m?'selected':''}>${m ? '⏱ ' + mdtDur(m) : '⏱ время не знаю'}</option>`).join('')}</select>`}</div>
+              ${ui.time && ui.timeTo ? `<div style="font-size:11.5px;color:var(--ink-soft);margin:6px 0 2px;">Задача встанет на шкалу слота с ${escapeHtml(ui.time)} до ${escapeHtml(ui.timeTo)} · ${mdtDur(mdtMin(ui.timeTo) - mdtMin(ui.time))}</div>` : ''}
               <div class="mday-add-row"><label style="font-size:12.5px;display:flex;gap:6px;align-items:center;flex:1;"><input type="checkbox" id="mday-photo" ${ui.needPhoto?'checked':''}> 📷 нужно фото-подтверждение</label><button class="btn btn-primary" id="mday-add">＋ Добавить</button></div>
               <div class="mday-tpl">${(MDT_TEMPLATES[role]||[]).map(x=> `<button type="button" data-tpl="${escapeHtml(x)}">${escapeHtml(x)}</button>`).join('')}</div>
               ${tasks.some(t=> !t.done && !t.notDone && !t.virtual) && next ? `<button type="button" class="mday-move" id="mday-move">↪ Перенести невыполненное (${tasks.filter(t=> !t.done && !t.notDone && !t.virtual).length}) на следующую смену ${escapeHtml(lgDateDots(next.ds).slice(0,5))}</button>` : ''}
@@ -43387,18 +44281,23 @@
       wrap.querySelectorAll('[data-go]').forEach(x=> x.onclick = ()=>{ const t = x.dataset.go === 'prev' ? prev : next; if(!t) return; ui.ds = t.ds; ui.slot = t.slot; ui.time = ''; ui.open = ''; draw(); });
       wrap.querySelectorAll('[data-eid]').forEach(x=> x.onclick = (ev)=>{ ev.preventDefault(); const e = (state.events||[]).find(y=> y.id === x.dataset.eid); if(!e) return; wrap.remove(); requireUnlock(()=>{ state.modal = {type:'event', event:{...e}, isNew:false, keepAll:true}; render(); }); });
       const tb = wrap.querySelector('#mday-tpl'); if(tb) tb.onclick = ()=>{ wrap.remove(); openShiftTemplateEditor(); };
+      const ab = wrap.querySelector('#mday-atr'); if(ab) ab.onclick = ()=>{ wrap.remove(); openAutoTaskRulesEditor(); };
       const txt = wrap.querySelector('#mday-text'); if(txt) txt.oninput = ()=>{ ui.text = txt.value; };
-      const tsel = wrap.querySelector('#mday-time'); if(tsel) tsel.onchange = ()=>{ ui.time = tsel.value; };
+      const tsel = wrap.querySelector('#mday-time'); if(tsel) tsel.onchange = ()=>{ ui.time = tsel.value;
+        if(ui.time){ const f = mdtMin(ui.time), cur = mdtMin(ui.timeTo); if(cur === null || cur <= f || cur > s1) ui.timeTo = mdtHM(Math.min(s1, f + 60)); } else ui.timeTo = '';
+        const t = wrap.querySelector('#mday-text'); if(t) ui.text = t.value; draw(); };
+      const tosel = wrap.querySelector('#mday-to'); if(tosel) tosel.onchange = ()=>{ ui.timeTo = tosel.value; const t = wrap.querySelector('#mday-text'); if(t) ui.text = t.value; draw(); };
+      wrap.querySelectorAll('[data-tblk]').forEach(x=> x.onclick = ()=>{ ui.open = x.dataset.tblk; draw(); const el = wrap.querySelector(`[data-more="${CSS.escape(x.dataset.tblk)}"]`); if(el) el.scrollIntoView({ block:'center', behavior:'smooth' }); });
       const msel = wrap.querySelector('#mday-mins'); if(msel) msel.onchange = ()=>{ ui.mins = Number(msel.value)||0; };
       const ph = wrap.querySelector('#mday-photo'); if(ph) ph.onchange = ()=>{ ui.needPhoto = ph.checked; };
       wrap.querySelectorAll('[data-tpl]').forEach(x=> x.onclick = ()=>{ ui.text = x.dataset.tpl; draw(); const t = wrap.querySelector('#mday-text'); if(t){ t.focus(); t.setSelectionRange(t.value.length, t.value.length); } });
       const add = wrap.querySelector('#mday-add');
       if(add) add.onclick = async ()=>{
         const text = String(ui.text||'').trim(); if(!text){ const t = wrap.querySelector('#mday-text'); if(t) t.focus(); return; }
-        state.masterDayTasks = [...(state.masterDayTasks||[]), { id: uid(), ds: ui.ds, slot: ui.slot, master, text, time: ui.time || '', mins: ui.mins || 0, needPhoto: !!ui.needPhoto, author: mdtMe(), authorRole: role, createdAt: new Date().toISOString(), done:false }];
+        state.masterDayTasks = [...(state.masterDayTasks||[]), { id: uid(), ds: ui.ds, slot: ui.slot, master, text, time: ui.time || '', timeTo: ui.time && ui.timeTo ? ui.timeTo : '', mins: ui.time && ui.timeTo ? Math.max(0, mdtMin(ui.timeTo) - mdtMin(ui.time)) : (ui.mins || 0), needPhoto: !!ui.needPhoto, author: mdtMe(), authorRole: role, createdAt: new Date().toISOString(), done:false }];
         const R = MDT_ROLES[role];
-        mdtPush('📋 Новая задача на смену ' + lgDateDots(ui.ds).slice(0,5), `${R.icon} ${R.label}: ${text}${ui.time ? ' (к ' + ui.time + ')' : ''}`, [master]);
-        ui.text = ''; ui.time = ''; ui.mins = 0; ui.needPhoto = false; draw();
+        mdtPush('📋 Новая задача на смену ' + lgDateDots(ui.ds).slice(0,5), `${R.icon} ${R.label}: ${text}${ui.time ? (ui.timeTo ? ' (' + ui.time + '–' + ui.timeTo + ')' : ' (к ' + ui.time + ')') : ''}`, [master]);
+        ui.text = ''; ui.time = ''; ui.timeTo = ''; ui.mins = 0; ui.needPhoto = false; draw();
         await save();
         try{ if(typeof recordAction === 'function') recordAction('Задача мастеру ' + master + ' на ' + lgDateDots(ui.ds) + ': ' + text); }catch(e){}
       };
@@ -43436,7 +44335,7 @@
       const mv = wrap.querySelector('#mday-move');
       if(mv) mv.onclick = async ()=>{
         if(!next) return;
-        state.masterDayTasks = (state.masterDayTasks||[]).map(t=> (t.ds === ui.ds && t.slot === ui.slot && mdtNorm(t.master) === mdtNorm(master) && !t.done && !t.notDone && !t.deleted && !/^(tpl|auto):/.test(t.id)) ? { ...t, ds: next.ds, slot: next.slot, time:'', movedFrom: ui.ds } : t);
+        state.masterDayTasks = (state.masterDayTasks||[]).map(t=> (t.ds === ui.ds && t.slot === ui.slot && mdtNorm(t.master) === mdtNorm(master) && !t.done && !t.notDone && !t.deleted && !/^(tpl|auto|rule):/.test(t.id)) ? { ...t, ds: next.ds, slot: next.slot, time:'', timeTo:'', movedFrom: ui.ds } : t);
         ui.ds = next.ds; ui.slot = next.slot; draw(); await save();
       };
     };
@@ -47495,7 +48394,7 @@
             const prior = state.modal.event.masterReport || null;
             return (prior && rpCtl.pending !== null) ? { ...prior, hasPhoto: reportHasPhoto } : prior;
           }
-          return { source, professions, unique, rating: ratingRaw?parseInt(ratingRaw):null, ratingComment, hasPhoto: reportHasPhoto };
+          return { source, professions, unique, rating: ratingRaw?parseInt(ratingRaw):null, ratingComment, hasPhoto: reportHasPhoto, sentAt: ((state.modal.event.masterReport||{}).sentAt) || new Date().toISOString() };
         })(),
         // список откликнувшихся мастеров нужен, только пока слот ещё не занят — как только назначили
         // ведущего, список больше не нужен и не должен висеть "призраком" на обычном мероприятии
