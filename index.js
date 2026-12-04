@@ -187,6 +187,39 @@ app.get('/api/storage', async (req, res) => {
   }
 });
 
+// POST /api/storage-batch   body: { keys: [...], shared }
+// Быстрый вход: приложение при открытии читает ~70 ключей. Без этого маршрута браузер шлёт ~70 отдельных
+// запросов, они встают в очередь (браузер держит лишь несколько соединений к одному сайту) и вход
+// занимает десятки секунд. Здесь сервер читает все ключи из S3 сам, параллельно, и отдаёт одним ответом.
+app.post('/api/storage-batch', async (req, res) => {
+  try {
+    const { keys, shared } = req.body || {};
+    if (!Array.isArray(keys) || keys.length > 500) return res.status(400).json({ error: 'keys_required' });
+    const deviceId = req.header('x-device-id');
+    const items = {};
+    const errors = [];
+    const queue = [...new Set(keys.map(String))];
+    const worker = async () => {
+      while (queue.length) {
+        const k = queue.shift();
+        try {
+          const result = await s3.send(new GetObjectCommand({ Bucket: BUCKET, Key: objectPath(k, !!shared, deviceId) }));
+          items[k] = await streamToString(result.Body);
+        } catch (err) {
+          if (err.name === 'NoSuchKey' || err.$metadata?.httpStatusCode === 404) items[k] = null;
+          else { errors.push(k); console.error('storage-batch key error:', k, err.name || err); }
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: 16 }, worker));
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ items, errors });
+  } catch (err) {
+    console.error('POST /api/storage-batch error:', err);
+    res.status(500).json({ error: 'storage_batch_failed' });
+  }
+});
+
 // проверка живости — полезно для Timeweb App Platform
 app.get('/health', (req, res) => res.json({ ok: true }));
 
