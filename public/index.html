@@ -42715,6 +42715,7 @@
         doneBy: manual ? (m.doneBy||'') : (auto ? auto.by : ''), doneAt: manual ? (m.doneAt||'') : (auto ? auto.at : ''), doneVia: !manual && auto ? auto.via : '',
         notDone: !!m.notDone && !m.done, reason: m.reason || '', notDoneBy: m.notDoneBy || '', notDoneAt: m.notDoneAt || '',
         undoneBy: m.undoneBy || '', undoneAt: m.undoneAt || '', photoKey: m.photoKey || '', photoAt: m.photoAt || '', photoDeleted: !!m.photoDeleted,
+        wineRed: m.wineRed, wineWhite: m.wineWhite,
         crit: !!(base.crit || (base.tpl && base.tpl.crit)) });
     };
     try{ csTasksForList(ds, list).forEach(push); }catch(e){ console.warn('content shoots', e); }
@@ -42965,10 +42966,37 @@
       && !(typeof isOpenMasterSlot === 'function' && isOpenMasterSlot(e)) && !(typeof isUnassignedSlotProposal === 'function' && isUnassignedSlotProposal(e)))
       .sort((a,b)=> (a.date + (a.time||'')).localeCompare(b.date + (b.time||'')));
   }
-  function aclWineHtml(ds){
-    const evs = aclWineEvents(ds);
+  // настройки калькулятора вина (шаблон админов: wine = { bottle, glass, extra, redPct })
+  const ACL_WINE_DEF = { bottle: 750, glass: 150, extra: 5, redPct: 50 };
+  function aclWineCfg(){
+    const w = (aclTpl('admin') || {}).wine || {}; const n = (v, d, min)=>{ const x = Number(v); return (v === '' || v === null || v === undefined || !isFinite(x) || x < min) ? d : x; };
+    return { bottle: n(w.bottle, ACL_WINE_DEF.bottle, 1), glass: n(w.glass, ACL_WINE_DEF.glass, 1), extra: n(w.extra, ACL_WINE_DEF.extra, 0), redPct: Math.min(100, n(w.redPct, ACL_WINE_DEF.redPct, 0)) };
+  }
+  function aclIsWineTask(t){ return !!(t && t.block !== 'event' && !t.kind && ACL_WINE_TASK_RE.test(String(t.text||''))); }
+  function aclWineNum(v){ if(v === '' || v === null || v === undefined) return null; const x = Number(String(v).replace(',', '.')); return isFinite(x) && x >= 0 ? x : null; }
+  // сколько бутылок нужно: гости × 1 бокал + запас, делим на красное/белое (каждую часть — вверх), бокалы → бутылки (вверх)
+  function aclWineNeed(guests){
+    const c = aclWineCfg(); const glasses = guests + c.extra;
+    const redGl = Math.ceil(glasses * c.redPct / 100), whiteGl = Math.ceil(glasses * (100 - c.redPct) / 100);
+    const bt = (g)=> g > 0 ? Math.ceil(g * c.glass / c.bottle) : 0;
+    return { cfg: c, glasses, redGl, whiteGl, red: bt(redGl), white: bt(whiteGl), perBottle: Math.round(c.bottle / c.glass * 10) / 10 };
+  }
+  function aclWineFmt(x){ return String(Math.round(x * 10) / 10).replace('.', ','); }
+  function aclWineVerdictHtml(need, red, white){
+    const one = (lbl, n, h)=>{
+      if(n === 0 && h === null) return '';
+      if(h === null) return `<div>${lbl}: нужно <b>${n}</b> бут. · <span class="acl-bad">впишите, сколько есть</span></div>`;
+      const d = h - n;
+      return d >= 0 ? `<div>${lbl}: нужно <b>${n}</b>, есть <b>${aclWineFmt(h)}</b> — <span class="acl-ok">✅ хватит${d > 0 ? ', останется ' + aclWineFmt(d) + ' бут.' : ''}</span></div>`
+        : `<div>${lbl}: нужно <b>${n}</b>, есть <b>${aclWineFmt(h)}</b> — <span class="acl-bad">❌ не хватает ${aclWineFmt(-d)} бут.</span></div>`;
+    };
+    const short = (red !== null && red < need.red) || (white !== null && white < need.white);
+    return one('🍷 Красное', need.red, red) + one('🥂 Белое', need.white, white)
+      + (short ? `<div class="acl-bad" style="margin-top:3px;font-weight:600;">Не хватает вина — сообщите старшему администратору.</div>` : '');
+  }
+  function aclWineHtml(t){
+    const ds = t.ds; const evs = aclWineEvents(ds);
     const head = `<div style="font-weight:600;margin-bottom:3px;">🍷 Где нужно вино — ${escapeHtml(aclDateText(ds))} и ещё 2 дня</div>`;
-    if(!evs.length) return `<div class="acl-extra">${head}<div class="acl-sub">Свиданий и «Керамика, кино и вино» в эти дни нет.</div></div>`;
     let total = 0;
     const rows = evs.map(e=>{
       const sp = getSpace(e.spaceId) || {};
@@ -42979,7 +43007,37 @@
         <span class="acl-sub">гостей: <b>${g || '—'}</b></span>
         <button class="acl-mini-btn" data-acl-openev="${escapeHtml(e.id)}" title="Открыть мероприятие">📅</button></div>`;
     }).join('');
-    return `<div class="acl-extra">${head}${rows}<div class="acl-sub" style="margin-top:3px;">Всего мероприятий: ${evs.length} · гостей: ${total}. Не хватает вина — сообщите старшему администратору.</div></div>`;
+    const need = aclWineNeed(total); const c = need.cfg;
+    const red = aclWineNum(t.wineRed), white = aclWineNum(t.wineWhite);
+    const evTxt = evs.length ? `${rows}<div class="acl-sub" style="margin-top:3px;">Всего мероприятий: ${evs.length} · гостей: ${total}.</div>` : `<div class="acl-sub">Свиданий и «Керамика, кино и вино» в эти дни нет.</div>`;
+    const calc = `<div style="margin-top:6px;padding-top:6px;border-top:1px dashed var(--line, #ddd);">
+        <div class="acl-sub">Расчёт: ${total} гост. × 1 бокал + ${c.extra} бокалов на отдельную продажу = <b>${need.glasses}</b> бок. · бокал ${c.glass} мл, бутылка ${c.bottle} мл (≈${aclWineFmt(need.perBottle)} бок.) · красное ${c.redPct}% / белое ${100 - c.redPct}%, каждое с округлением вверх</div>
+        <div style="font-weight:600;margin:3px 0;">Нужно: 🍷 красного <b>${need.red}</b> бут. · 🥂 белого <b>${need.white}</b> бут.</div>
+        <div class="acl-form-row" style="align-items:center;">
+          <span>Сейчас в наличии:</span>
+          <label>🍷 красное <input type="number" min="0" step="0.5" inputmode="decimal" data-acl-wine="red" data-acl-wine-id="${escapeHtml(t.id)}" value="${red === null ? '' : escapeHtml(String(red))}" style="width:70px;"> бут.</label>
+          <label>🥂 белое <input type="number" min="0" step="0.5" inputmode="decimal" data-acl-wine="white" data-acl-wine-id="${escapeHtml(t.id)}" value="${white === null ? '' : escapeHtml(String(white))}" style="width:70px;"> бут.</label>
+        </div>
+        <div class="acl-sub" style="margin:2px 0;">Обязательно: без наличия красного и белого задачу не отметить. Початую бутылку считайте как 0,5.</div>
+        <div data-acl-wine-verdict="${escapeHtml(t.id)}" style="margin-top:3px;">${aclWineVerdictHtml(need, red, white)}</div>
+      </div>`;
+    return `<div class="acl-extra">${head}${evTxt}${calc}</div>`;
+  }
+  // перерасчёт итога прямо при вводе (без перерисовки), сохранение — при выходе из поля
+  function aclWineLive(id){
+    const t = aclFindTask(id); if(!t) return null;
+    const get = (k)=>{ const el = document.querySelector(`[data-acl-wine="${k}"][data-acl-wine-id="${CSS.escape(id)}"]`); return el ? aclWineNum(el.value) : aclWineNum(k === 'red' ? t.wineRed : t.wineWhite); };
+    const red = get('red'), white = get('white');
+    let total = 0; aclWineEvents(t.ds).forEach(e=>{ let g = 0; try{ g = scheduleGuestsCount(e); }catch(err){} if(!g) g = Number(e.guests) || 0; total += g; });
+    const v = document.querySelector(`[data-acl-wine-verdict="${CSS.escape(id)}"]`); if(v) v.innerHTML = aclWineVerdictHtml(aclWineNeed(total), red, white);
+    return { t, red, white };
+  }
+  function aclWineSave(id){
+    const r = aclWineLive(id); if(!r) return null;
+    if(aclWineNum(r.t.wineRed) !== r.red || aclWineNum(r.t.wineWhite) !== r.white){
+      aclUpsertMark(r.t, { wineRed: r.red, wineWhite: r.white, wineBy: aclMe(), wineAt: new Date().toISOString() }); aclQueueSave();
+    }
+    return r;
   }
   // ---- 🧺 скатерти и фартуки по мастер-классам ----
   // Правило руководителя: МК с красками — без скатерти, фартук серый; все остальные — скатерть, фартук бежевый.
@@ -43097,7 +43155,7 @@
   }
   function aclExtraHtml(t){
     let base = aclExtraHtmlBase(t);
-    if(t && t.block !== 'event' && !t.kind && ACL_WINE_TASK_RE.test(String(t.text||''))){ try{ base = aclWineHtml(t.ds) + base; }catch(e){ console.warn('wine', e); } }
+    if(aclIsWineTask(t)){ try{ base = aclWineHtml(t) + base; }catch(e){ console.warn('wine', e); } }
     return base;
   }
   function aclExtraHtmlBase(t){
@@ -43310,10 +43368,16 @@
         <span class="acl-sub" style="flex-basis:100%;">когда появляется: ${escapeHtml(when)}</span>
       </div>`; }).join('');
     const sp = list === 'admin' ? `<div style="margin:8px 0 4px;font-size:12.5px;"><b>Залы для блока «По каждому мастер-классу»:</b> ${(state.spaces||[]).filter(x=> x.id !== 's5').map(x=> `<label style="margin-right:10px;"><input type="checkbox" data-acl-space="${escapeHtml(x.id)}" ${aclSpacesFor().includes(x.id) ? 'checked' : ''}> ${escapeHtml(x.name)}</label>`).join('')}</div>` : '';
-    if(!rows && !sp) return '';
-    return `<details class="acl-block acl-settings" id="acl-settings" ${open ? 'open' : ''}><summary style="cursor:pointer;font-weight:700;">⚙ Настройки списка: автопункты${list === 'admin' ? ' и залы' : ''}</summary>
+    const wc = list === 'admin' ? aclWineCfg() : null;
+    const wine = wc ? `<div style="margin:8px 0 4px;font-size:12.5px;"><b>🍷 Калькулятор вина</b> (в задаче со словом «вино»):
+      <label style="margin-right:10px;">бутылка <input type="number" min="1" data-acl-wcfg="bottle" value="${wc.bottle}" style="width:70px;"> мл</label>
+      <label style="margin-right:10px;">бокал <input type="number" min="1" data-acl-wcfg="glass" value="${wc.glass}" style="width:70px;"> мл</label>
+      <label style="margin-right:10px;">запас на 3 дня <input type="number" min="0" data-acl-wcfg="extra" value="${wc.extra}" style="width:60px;"> бок.</label>
+      <label>красное <input type="number" min="0" max="100" data-acl-wcfg="redPct" value="${wc.redPct}" style="width:60px;"> % (остальное — белое)</label></div>` : '';
+    if(!rows && !sp && !wine) return '';
+    return `<details class="acl-block acl-settings" id="acl-settings" ${open ? 'open' : ''}><summary style="cursor:pointer;font-weight:700;">⚙ Настройки списка: автопункты${list === 'admin' ? ', залы и вино' : ''}</summary>
       <div class="acl-sub" style="margin:6px 0 8px;">Автопункты приложение ставит само по мероприятиям и закрывает, когда дело сделано. Здесь можно переименовать их, сдвинуть срок или выключить. Пусто — как по умолчанию.</div>
-      ${sp}${rows}
+      ${sp}${wine}${rows}
       <div class="acl-form-row" style="margin-top:8px;"><button class="btn btn-primary acl-mini" id="acl-settings-save">Сохранить настройки</button></div>
     </details>`;
   }
@@ -43663,6 +43727,7 @@
     $$('[data-acl-gomchk]').forEach(b=> b.onclick = ()=> mchkGo(b.dataset.aclGomchk));
     $$('[data-acl-copymsg]').forEach(b=> b.onclick = async ()=>{ await prepLoadTpl(); const e = (state.events||[]).find(x=> x.id === b.dataset.aclCopymsg); if(!e) return; await copyTextSafe(prepBuildLetter(e)); showToast('Текст скопирован — вставьте в диалог с клиентом'); });
     $$('[data-acl-msgsent]').forEach(b=> b.onclick = ()=> openPrepLetter(b.dataset.aclMsgsent)); // окно письма: там же отметить, куда написали
+    $$('[data-acl-wine]').forEach(inp=>{ inp.oninput = ()=> aclWineLive(inp.dataset.aclWineId); inp.onchange = ()=> aclWineSave(inp.dataset.aclWineId); });
     $$('[data-acl-openev]').forEach(b=> b.onclick = ()=>{ const ev = (state.events||[]).find(x=> x.id === b.dataset.aclOpenev); if(ev) requireUnlock(()=>{ state.modal = { type:'event', event:{ ...ev }, isNew:false, keepAll:true }; render(); }); });
     $$('[data-acl-rules]').forEach(b=> b.onclick = ()=> openAutoTaskRulesEditor());
     $$('[data-acl-list]').forEach(b=> b.onclick = ()=>{ state.aclList = b.dataset.aclList; state.aclForm = null; render(); });
@@ -43679,6 +43744,16 @@
         if(t.auto === 'cash-accept'){ state.modal = { type:'cash-shift', kind:'accept' }; render(); }
         else aclConfirmBeforeCashClose(()=>{ state.modal = { type:'cash-close' }; render(); });
         return;
+      }
+      // 🍷 задача про вино: без наличия красного и белого не отмечается
+      if(willDone && aclIsWineTask(t)){
+        const w = aclWineSave(t.id) || { red: aclWineNum(t.wineRed), white: aclWineNum(t.wineWhite) };
+        if(w.red === null || w.white === null){
+          delete b.dataset.busy;
+          showGapWarningBanner('Сначала впишите, сколько бутылок есть: и красного, и белого (если нет — впишите 0).');
+          const el = document.querySelector(`[data-acl-wine="${w.red === null ? 'red' : 'white'}"][data-acl-wine-id="${CSS.escape(t.id)}"]`); if(el) el.focus();
+          return;
+        }
       }
       if(willDone && aclNeedPhoto(t) && !t.photoKey){
         delete b.dataset.busy;
@@ -43837,6 +43912,11 @@
       const patch = { autoCfg: cfg };
       const spBoxes = [...document.querySelectorAll('[data-acl-space]')];
       if(spBoxes.length){ const sp = spBoxes.filter(x=> x.checked).map(x=> x.dataset.aclSpace); if(!sp.length){ showGapWarningBanner('Отметьте хотя бы один зал.'); return; } patch.spaces = sp; }
+      { const wIn = [...document.querySelectorAll('[data-acl-wcfg]')];
+        if(wIn.length){ const w = {}; wIn.forEach(x=>{ const v = String(x.value||'').trim(); if(v !== '' && isFinite(Number(v))) w[x.dataset.aclWcfg] = Number(v); });
+          if((w.bottle !== undefined && w.bottle <= 0) || (w.glass !== undefined && w.glass <= 0)){ showGapWarningBanner('Объём бутылки и бокала должен быть больше нуля.'); return; }
+          if(w.redPct !== undefined) w.redPct = Math.max(0, Math.min(100, w.redPct));
+          patch.wine = w; } }
       aclSetTpl(list, patch); sv.disabled = true; render();
       try{ await saveAdminChecklistTpl(list); showToast('Настройки чек-листа сохранены'); recordAction('Чек-лист: настройки автопунктов', ACL_LISTS[list].label); }catch(e){ showToast('Не удалось сохранить', 'error'); }
     }; }
