@@ -1926,6 +1926,15 @@
   .mk-recon-ok{ margin-top:8px; font-size:12.5px; color:var(--status-green); }
   @media (max-width:640px){ .mk-recon-row{ grid-template-columns:1fr 1fr; } }
 
+  .who-line{ font-size:10.5px; color:var(--ink-soft); margin-top:2px; line-height:1.35; }
+  .spec-row{ display:grid; grid-template-columns: minmax(0,1fr) 76px 86px 30px; gap:6px; margin-top:5px; align-items:center; }
+  .spec-row input{ min-width:0; }
+  .spec-row .spec-del{ border:1px solid var(--line-strong); background:var(--white); border-radius:var(--radius); color:var(--danger); cursor:pointer; height:32px; }
+  .spec-box{ background:var(--paper, #fff); border-radius:14px; padding:16px 18px; width:min(520px, 100%); max-height:90vh; overflow:auto; box-shadow:0 10px 40px rgba(0,0,0,.25); }
+  .ec-spec-var{ border:1px solid var(--line); border-radius:10px; padding:8px 10px; margin-top:6px; background:var(--white, #fff); }
+  .spec-line:hover{ text-decoration:underline; }
+  .spec-box input[type=text]{ padding:8px 10px; border:1px solid var(--line-strong); border-radius:var(--radius); font:inherit; font-size:14px; background:#fff; width:100%; box-sizing:border-box; }
+  .spec-box .spec-row .spec-del{ height:36px; }
   /* ✅ чек-лист смены администратора */
   .acl-wrap{ max-width:900px; margin:0 auto; padding:0 16px 40px; }
   .acl-sub{ font-size:12px; color:var(--ink-soft); }
@@ -2242,6 +2251,172 @@
     const today = todayStr(), to = loadAddDays(today, days || 30);
     return state.events.filter(e=> eventFormatRequired(e) && e.date <= to && !eventFormatItems(e).length).sort((a,b)=> (a.date + (a.time||'')).localeCompare(b.date + (b.time||'')));
   }
+
+  // ===================== 📦 Состав и объём МК (свеча 50 мл, диффузор 50 мл, холст 30 см…) =====================
+  // В каталоге у каждого МК — варианты состава: строки «текст · число · единица», всё вручную (mkInfo[МК].specs).
+  // В мероприятии — свой состав (e.specs), его видят и правят все сотрудники; пока не задан — берётся из каталога
+  // (если вариант один), а если и там пусто — из подписи варианта в справочнике («диффузор 50мл и свеча 50мл»).
+  const SPEC_UNITS = ['мл','л','г','кг','см','мм','шт','аромата','флакона','порции'];
+  function specClean(items){ return (Array.isArray(items) ? items : []).map(x=> ({ t: String((x && x.t) || '').trim(), n: String((x && x.n) || '').trim(), u: String((x && x.u) || '').trim() })).filter(x=> x.t || x.n); }
+  function specText(items){ return specClean(items).map(x=> [x.t, x.n && x.u ? x.n + ' ' + x.u : (x.n || x.u)].filter(Boolean).join(' ')).join(' · '); }
+  // «диффузор 50мл и свеча 50мл» / «50 мл + 50 мл» → строки состава
+  function specParseLabel(label){
+    const out = [];
+    String(label||'').split(/\s+и\s+|\s*\+\s*|,|;/i).forEach(part=>{
+      const p0 = String(part).trim(); if(/\d\s*[×xх*]\s*\d/i.test(p0)) return;
+      const m = p0.match(/^(.*?)\s*(\d+(?:[.,]\d+)?)\s*(мл|л|см|мм|г|кг|шт\.?|аромат[а-я]*|флакон[а-я]*)(?![а-яa-z])\s*(.*)$/i);
+      if(!m || !m[2] || !m[3]) return;
+      if(/\d/.test(m[4] || '')){ out.push({ t: p0, n: '', u: '' }); return; } // «3 аромата по 10 мл» — оставляем как есть, текстом
+      const t = (String(m[1]||'').trim() + (m[4] ? ' ' + String(m[4]).trim() : '')).trim();
+      out.push({ t, n: m[2].replace(',', '.'), u: String(m[3]||'').replace(/\.$/, '') });
+    });
+    return out;
+  }
+  // ключ МК в mkInfo для названия мероприятия: точное совпадение, иначе самый длинный ключ, с которого начинается название
+  function specMkKey(title){
+    const n = normName(title || ''); if(!n) return '';
+    const keys = Object.keys(state.mkInfo || {}).filter(k=> Array.isArray((state.mkInfo[k]||{}).specs) && state.mkInfo[k].specs.length);
+    const exact = keys.find(k=> normName(k) === n); if(exact) return exact;
+    return keys.filter(k=> n.startsWith(normName(k))).sort((a,b)=> b.length - a.length)[0] || '';
+  }
+  // варианты состава из справочника (подписи вариантов «Расписание»/«Частники»), если в каталоге ничего не заполнено
+  function specRefVariants(title){
+    try{
+      const idx = refEntriesByName(); const n = normName(title || '');
+      let list = idx[n] || [];
+      if(!list.length){ const k = Object.keys(idx).filter(k=> n.startsWith(k)).sort((a,b)=> b.length - a.length)[0]; if(k) list = idx[k]; }
+      const seen = new Set(), out = [];
+      list.forEach(en=> (en.item.vars||[]).forEach(v=>{ const items = specParseLabel(v.label); const key = specText(items); if(items.length && !seen.has(key)){ seen.add(key); out.push({ label: v.label, items }); } }));
+      // «50 мл + 50 мл» без названий — лишний дубль, если есть вариант с названиями («диффузор 50мл и свеча 50мл»)
+      const named = out.filter(v=> v.items.some(x=> x.t));
+      return named.length ? named : out;
+    }catch(e){ return []; }
+  }
+  function specCatalogVariants(title){
+    const k = specMkKey(title);
+    if(k) return (state.mkInfo[k].specs || []).map(v=> ({ label: v.label || '', items: specClean(v.items) })).filter(v=> v.items.length);
+    return specRefVariants(title);
+  }
+  // что показывать в мероприятии: { items, src: 'event'|'catalog'|'', many: есть несколько вариантов в каталоге }
+  function eventSpecs(e){
+    if(!e) return { items: [], src: '' };
+    const own = specClean(e.specs);
+    if(own.length) return { items: own, src: 'event' };
+    const vars = specCatalogVariants(e.title);
+    if(vars.length === 1) return { items: vars[0].items, src: 'catalog' };
+    return { items: [], src: '', many: vars.length > 1 };
+  }
+  function eventSpecText(e){ return specText(eventSpecs(e).items); }
+  // строка «📦 свеча 50 мл · диффузор 50 мл ✎» — по нажатию открывается правка (любой сотрудник)
+  function eventSpecLineHtml(e, cls){
+    if(!e || !e.id || e.status === 'cancelled') return '';
+    const sp = eventSpecs(e); const txt = specText(sp.items);
+    if(!txt && !sp.many) return '';
+    return `<div class="${cls || 'ds-cn'} spec-line" data-spec-edit="${escapeHtml(e.id)}" title="Состав и объём — нажмите, чтобы изменить" style="cursor:pointer;font-weight:600;">📦 ${txt ? escapeHtml(txt) : '<span style="color:var(--danger);">выберите вариант состава</span>'} <span style="opacity:.6;font-weight:400;">✎</span></div>`;
+  }
+  function specRowsHtml(items, cls){
+    const rows = (items && items.length ? items : [{t:'',n:'',u:''}]);
+    return rows.map(x=> `<div class="spec-row ${cls||''}"><input type="text" class="spec-t" value="${escapeHtml(x.t||'')}" placeholder="что (свеча)"><input type="text" class="spec-n" value="${escapeHtml(x.n||'')}" placeholder="50" inputmode="decimal"><input type="text" class="spec-u" value="${escapeHtml(x.u||'')}" placeholder="мл" list="spec-units"><button type="button" class="spec-del" title="Убрать строку">✕</button></div>`).join('');
+  }
+  function specReadRows(root){ return specClean([...root.querySelectorAll('.spec-row')].map(r=> ({ t: r.querySelector('.spec-t').value, n: r.querySelector('.spec-n').value, u: r.querySelector('.spec-u').value }))); }
+  const SPEC_UNITS_DL = `<datalist id="spec-units">${SPEC_UNITS.map(u=> `<option value="${u}">`).join('')}</datalist>`;
+  // окно правки состава мероприятия
+  function openEventSpecEditor(eventId){
+    const ev = (state.events||[]).find(x=> x.id === eventId); if(!ev) return;
+    const sp = eventSpecs(ev); const vars = specCatalogVariants(ev.title);
+    const old = document.getElementById('spec-pop'); if(old) old.remove();
+    const w = document.createElement('div'); w.id = 'spec-pop'; w.className = 'ts-overlay';
+    w.style.cssText = 'display:flex;align-items:center;justify-content:center;padding:14px;z-index:9500;';
+    w.innerHTML = `<div class="spec-box">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;"><div><div style="font-weight:700;font-size:16px;">📦 Состав и объём</div>
+        <div class="who-line" style="font-size:12px;">«${escapeHtml(ev.title||'')}» · ${escapeHtml(formatDateText(ev.date||''))} ${escapeHtml(ev.time||'')}</div></div>
+        <button type="button" data-spec-x style="border:none;background:none;font-size:22px;cursor:pointer;">✕</button></div>
+      ${vars.length ? `<div style="margin:10px 0 4px;font-size:12.5px;color:var(--ink-soft);">Варианты из каталога — нажмите, чтобы подставить:</div><div style="display:flex;gap:6px;flex-wrap:wrap;">${vars.map((v,i)=> `<button type="button" class="btn btn-ghost spec-var" data-i="${i}" style="font-size:12.5px;padding:5px 10px;">${escapeHtml(v.label ? v.label + ': ' : '')}${escapeHtml(specText(v.items))}</button>`).join('')}</div>` : ''}
+      <div style="margin:12px 0 4px;font-size:12.5px;color:var(--ink-soft);">Что · сколько · единица (мл, шт, см…) — всё можно писать вручную:</div>
+      <div class="spec-rows">${specRowsHtml(sp.items)}</div>
+      <button type="button" class="btn btn-ghost spec-add" style="margin-top:6px;font-size:12.5px;">＋ строка</button>
+      ${ev.specsBy ? `<div class="who-line" style="margin-top:8px;">последнее изменение: ${escapeHtml(ev.specsBy)}${ev.specsAt ? ' · ' + escapeHtml(whoWhenTs(ev.specsAt)) : ''}</div>` : (sp.src === 'catalog' ? '<div class="who-line" style="margin-top:8px;">сейчас подставлено из каталога</div>' : '')}
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;"><button type="button" class="btn btn-ghost" data-spec-x>Отмена</button><button type="button" class="btn btn-primary" data-spec-save>Сохранить</button></div>
+      ${SPEC_UNITS_DL}
+    </div>`;
+    document.body.appendChild(w);
+    const rowsEl = w.querySelector('.spec-rows');
+    const bindDel = ()=> rowsEl.querySelectorAll('.spec-del').forEach(b=> b.onclick = ()=>{ b.closest('.spec-row').remove(); if(!rowsEl.querySelector('.spec-row')) rowsEl.innerHTML = specRowsHtml([]); bindDel(); });
+    bindDel();
+    w.querySelector('.spec-add').onclick = ()=>{ rowsEl.insertAdjacentHTML('beforeend', specRowsHtml([])); bindDel(); const ins = rowsEl.querySelectorAll('.spec-t'); if(ins.length) ins[ins.length-1].focus(); };
+    w.querySelectorAll('.spec-var').forEach(b=> b.onclick = ()=>{ rowsEl.innerHTML = specRowsHtml(vars[Number(b.dataset.i)].items); bindDel(); });
+    w.querySelectorAll('[data-spec-x]').forEach(b=> b.onclick = ()=> w.remove());
+    w.addEventListener('click', (e)=>{ if(e.target === w) w.remove(); });
+    w.querySelector('[data-spec-save]').onclick = async (e)=>{
+      const btn = e.currentTarget; const items = specReadRows(rowsEl);
+      const idx = (state.events||[]).findIndex(x=> x.id === eventId); if(idx < 0){ w.remove(); return; }
+      const prevTxt = eventSpecText(state.events[idx]);
+      let who = ''; try{ who = feedWho(); }catch(er){}
+      const now = new Date().toISOString();
+      const cur = state.events[idx];
+      const entry = { ts: now, who, role: state.currentRole, roleLabel: ROLE_LABELS[state.currentRole] || state.currentRole || '', diff: 'состав и объём: ' + (prevTxt || '—') + ' → ' + (specText(items) || '—') };
+      state.events[idx] = { ...cur, specs: items, specsBy: who, specsAt: now, editLog: (Array.isArray(cur.editLog) ? cur.editLog : []).concat([entry]).slice(-40) };
+      // если открыта карточка этого мероприятия — чтобы её «Сохранить» не вернул старый состав
+      if(state.modal && state.modal.event && state.modal.event.id === eventId){ state.modal.event.specs = items; state.modal.event.specsBy = who; state.modal.event.specsAt = now; state.modal.event.editLog = state.events[idx].editLog; }
+      btn.disabled = true; btn.textContent = '⏳ Сохраняю…';
+      try{ await saveEvents(); try{ recordAction('Состав и объём изменён', `${cur.title||''} · ${formatDateText(cur.date||'')}: ${specText(items) || '—'}`, { silent: true, cat:'event' }); }catch(er){}
+        w.remove(); showToast('✓ Состав сохранён');
+        const box = document.getElementById('ev-spec-box'); if(box && state.modal && state.modal.event && state.modal.event.id === eventId) box.outerHTML = evSpecBoxHtml(state.events[idx]);
+        if(!(state.modal && state.modal.type === 'event')) render();
+      }catch(er){ btn.disabled = false; btn.textContent = 'Сохранить'; showGapWarningBanner('Не удалось сохранить — проверьте интернет и попробуйте ещё раз.'); }
+    };
+  }
+  // блок в карточке мероприятия
+  function evSpecBoxHtml(e){
+    if(!e || !e.id) return '';
+    const sp = eventSpecs(e); const txt = specText(sp.items);
+    return `<div class="field" id="ev-spec-box"><label>📦 Состав и объём <span style="font-weight:400;color:var(--ink-soft);">— видят все сотрудники</span></label>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;"><span style="font-weight:600;">${txt ? escapeHtml(txt) : (sp.many ? '<span style="color:var(--danger);">не выбран вариант</span>' : '<span style="color:var(--ink-soft);">не указан</span>')}</span>
+      ${sp.src === 'catalog' ? '<span class="who-line" style="margin:0;">из каталога</span>' : ''}
+      <button type="button" class="btn btn-ghost" data-spec-edit="${escapeHtml(e.id)}" style="padding:4px 10px;font-size:12.5px;">✎ ${txt ? 'Изменить' : 'Указать'}</button></div>
+      ${e.specsBy ? `<div class="who-line">изменил(а): ${escapeHtml(e.specsBy)}${e.specsAt ? ' · ' + escapeHtml(whoWhenTs(e.specsAt)) : ''}</div>` : ''}</div>`;
+  }
+  // нажатие на «📦 …» в любом месте — правка состава (до открытия карточки мероприятия)
+  if(!window.__specClickBound){ window.__specClickBound = true;
+    document.addEventListener('click', (ev)=>{ const el = ev.target && ev.target.closest ? ev.target.closest('[data-spec-edit]') : null; if(!el) return; ev.preventDefault(); ev.stopPropagation(); openEventSpecEditor(el.dataset.specEdit); }, true);
+  }
+  // ===== каталог: блок «📦 Состав и объём» (варианты, строки, добавить/удалить) =====
+  function ecSpecVarHtml(v){
+    return `<div class="ec-spec-var"><div style="display:flex;gap:6px;align-items:center;margin-bottom:4px;"><input type="text" class="ec-spec-label" value="${escapeHtml(v.label||'')}" placeholder="Название варианта (необязательно): стандарт, большой…" style="flex:1;"><button type="button" class="ec-spec-vdel" title="Удалить вариант" style="border:1px solid var(--line-strong);background:var(--white);border-radius:var(--radius);padding:3px 9px;color:var(--danger);cursor:pointer;">✕ вариант</button></div>
+      <div class="spec-rows">${specRowsHtml(specClean(v.items))}</div>
+      <button type="button" class="ec-spec-add" style="border:1px dashed var(--line-strong);background:none;border-radius:var(--radius);padding:3px 10px;cursor:pointer;font-size:12.5px;margin-top:4px;">＋ строка</button></div>`;
+  }
+  function ecSpecsHtml(name, isNew){
+    const saved = (!isNew && name && Array.isArray(mkInfoOf(name).specs)) ? mkInfoOf(name).specs : null;
+    const vars = saved && saved.length ? saved : (isNew ? [] : specRefVariants(name));
+    const fromRef = !(saved && saved.length) && vars.length;
+    const initJson = JSON.stringify((vars.length ? vars : []).map(v=> ({ label: v.label || '', items: specClean(v.items) })).filter(v=> v.items.length));
+    return `<div class="mk-sec ec-specs" data-spec-name="${escapeHtml(name||'')}" data-saved="${saved && saved.length ? '1' : '0'}" data-init="${escapeHtml(initJson)}"><div class="mk-sec-h">📦 Состав и объём (видно в мероприятии)</div>
+      <div class="mk-note" style="margin-bottom:6px;">Строки «что · сколько · единица»: свеча · 50 · мл, диффузор · 50 · мл. Единицу можно выбрать или написать свою. Если вариантов несколько (стандарт / большой), в мероприятии выбирают нужный.${fromRef ? ' <b>Подставлено из подписи в справочнике — проверьте и сохраните.</b>' : ''}</div>
+      <div class="ec-spec-vars">${(vars.length ? vars : [{label:'', items:[]}]).map(ecSpecVarHtml).join('')}</div>
+      <button type="button" class="ec-spec-vadd" style="border:1px dashed var(--line-strong);background:none;border-radius:var(--radius);padding:4px 12px;cursor:pointer;font-size:12.5px;margin-top:6px;">＋ вариант</button>
+      ${SPEC_UNITS_DL}
+    </div>`;
+  }
+  function ecSpecsRead(card){
+    const sec = card.querySelector('.ec-specs'); if(!sec) return null;
+    const out = [...sec.querySelectorAll('.ec-spec-var')].map(v=> ({ label: v.querySelector('.ec-spec-label').value.trim(), items: specReadRows(v) })).filter(v=> v.items.length);
+    // подставленное из справочника и не тронутое — не сохраняем (так и будет подставляться само)
+    if(sec.dataset.saved !== '1' && JSON.stringify(out) === sec.dataset.init) return null;
+    return out;
+  }
+  // делегированные кнопки каталога (работают и для новых карточек)
+  if(!window.__ecSpecBound){ window.__ecSpecBound = true;
+    document.addEventListener('click', (ev)=>{
+      const t = ev.target; if(!t || !t.closest) return;
+      const b = t.closest('.ec-spec-add, .ec-spec-vadd, .ec-spec-vdel, .ec-specs .spec-del'); if(!b) return;
+      ev.preventDefault();
+      if(b.classList.contains('ec-spec-add')){ b.parentElement.querySelector('.spec-rows').insertAdjacentHTML('beforeend', specRowsHtml([])); return; }
+      if(b.classList.contains('ec-spec-vadd')){ b.parentElement.querySelector('.ec-spec-vars').insertAdjacentHTML('beforeend', ecSpecVarHtml({label:'', items:[]})); return; }
+      if(b.classList.contains('ec-spec-vdel')){ const vars = b.closest('.ec-spec-vars'); b.closest('.ec-spec-var').remove(); if(!vars.querySelector('.ec-spec-var')) vars.insertAdjacentHTML('beforeend', ecSpecVarHtml({label:'', items:[]})); return; }
+      if(b.classList.contains('spec-del')){ const rows = b.closest('.spec-rows'); b.closest('.spec-row').remove(); if(!rows.querySelector('.spec-row')) rows.innerHTML = specRowsHtml([]); }
+    });
+  }
   async function saveEventFormats(){ await storageSetWithRetry('event-formats', JSON.stringify(state.eventFormats || [])); }
   // блок «Формат» в карточке мероприятия
 
@@ -2251,7 +2426,7 @@
   // В заголовке свёрнутого блока — краткая сводка, чтобы не раскрывать без нужды.
   // Если при сохранении подсветилось незаполненное поле в свёрнутом блоке — блок раскрывается сам.
   const EV_SECTIONS = [
-    { key:'main',  icon:'📌', title:'Основное',           probes:['#f-status','#f-title','#film-field','#f-product-field','#f-space','#f-time','#f-duration','#rental-field','#f-total-hint','#f-guests','#fmt-field','#items-count-field'] },
+    { key:'main',  icon:'📌', title:'Основное',           probes:['#f-status','#f-title','#ev-spec-box','#film-field','#f-product-field','#f-space','#f-time','#f-duration','#rental-field','#f-total-hint','#f-guests','#fmt-field','#items-count-field'] },
     { key:'host',  icon:'👩‍🎨', title:'Ведущий и зарплата', probes:['#available-masters-field','#f-host','#f-master-pay','#additional-hosts-list'] },
     { key:'guest', icon:'🎉', title:'Гости',              probes:['#ev-prep-box','#ev-lead-box','#lead-link-field','#guest-breakdown-field','#age-category-field','#food-info-field','#dishes-field'] },
     { key:'money', icon:'💳', title:'Оплата',             probes:['#f-payer-type','#legal-field','#f-payments','#f-agreed-price'] },
@@ -4755,8 +4930,8 @@
 
     let eventsLoaded = false;
     try{
-      const ev = await storageGetRetry('events', 3);
-      if(ev){ const arr = JSON.parse(ev.value); if(Array.isArray(arr)){ state.events = arr; eventsLoaded = true; } }
+      const ev = await window.storage.get('events', true);
+      if(ev){ state.events = JSON.parse(ev.value); eventsLoaded = true; }
     }catch(e){ /* данных ещё нет */ }
 
     // "Пространства" — реальная структура студии, нужна с первого запуска, чтобы календарь вообще работал.
@@ -4773,8 +4948,6 @@
     if(!eventsLoaded){
       state.events = [];
     }
-    // флаг для автопроверок: если мероприятия не загрузились, проверки «заявка → мероприятие» не запускаются
-    state._eventsLoaded = eventsLoaded;
     // отправная точка для безопасного слияния при сохранении (см. saveEvents/saveCollectionMerged) —
     // снимок того, что было получено с сервера при открытии, ДО каких-либо локальных правок в этой вкладке
     state._eventsBaseline = JSON.parse(JSON.stringify(state.events));
@@ -5251,11 +5424,9 @@
     }catch(e){ state.expenses = []; }
 
     try{
-      const ld = await storageGetRetry('leads', 3);
+      const ld = await window.storage.get('leads', true);
       state.leads = ld ? JSON.parse(ld.value) : [];
-      if(!Array.isArray(state.leads)) throw new Error('leads not array');
-      state._leadsLoaded = true;
-    }catch(e){ state.leads = []; state._leadsLoaded = false; }
+    }catch(e){ state.leads = []; }
 
     try{
       const kpr = await window.storage.get('kp-offers', true);
@@ -5264,11 +5435,10 @@
     }catch(e){ state.kpOffers = []; }
 
     try{
-      const ltr = await storageGetRetry('lead-tasks', 3);
+      const ltr = await window.storage.get('lead-tasks', true);
       state.leadTasks = ltr ? JSON.parse(ltr.value) : [];
-      if(!Array.isArray(state.leadTasks)) throw new Error('lead-tasks not array');
-      state._leadTasksLoaded = true;
-    }catch(e){ state.leadTasks = []; state._leadTasksLoaded = false; }
+      if(!Array.isArray(state.leadTasks)) state.leadTasks = [];
+    }catch(e){ state.leadTasks = []; }
 
     try{
       const clr = await window.storage.get('clients', true);
@@ -6945,14 +7115,6 @@
   }
 
   function sleep(ms){ return new Promise(r=>setTimeout(r, ms)); }
-  // чтение с сервера с повторами: большие разделы (мероприятия, заявки) при слабой сети иногда не приходят с первого раза
-  async function storageGetRetry(key, tries){
-    const n = tries || 3; let lastErr = null;
-    for(let i=0; i<n; i++){
-      try{ return await window.storage.get(key, true); }catch(e){ lastErr = e; if(i < n-1) await sleep(700*(i+1)); }
-    }
-    throw lastErr || new Error('storage get failed: ' + key);
-  }
   let pendingImportData = null;
 
   function downloadFile(filename, content, mime){
@@ -7346,7 +7508,6 @@
         if(!Array.isArray(arr) || (arr.length === 0 && cur.length > 0)) continue;
         if(JSON.stringify(arr) === JSON.stringify(cur)) continue;
         state[prop] = arr; state[baseProp] = JSON.parse(JSON.stringify(arr)); changed = true;
-        if(prop === 'events') state._eventsLoaded = true; else if(prop === 'leads') state._leadsLoaded = true; else if(prop === 'leadTasks') state._leadTasksLoaded = true;
       }
       lastFreshAt = Date.now();
       if(changed && !state.modal && !document.querySelector('.modal, #lead-task-popup, #lead-popup, #crm-popup, #crm-lists-popup, #ft-popup')) render();
@@ -7715,7 +7876,6 @@
   // Мероприятие вернули из отмены — заявка снова становится продажей с прежней датой продажи.
   async function leadsCancelSync(){
     if(!Array.isArray(state.leads) || !state.leads.length || !Array.isArray(state.events)) return 0;
-    if(state._leadsLoaded !== true || state._eventsLoaded !== true) return 0; // данные не загрузились — не трогаем заявки
     const evById = new Map(state.events.map(e=> [e.id, e])); const now = new Date().toISOString(); let n = 0; const back = [];
     state.leads = state.leads.map(l=>{
       const ev = l.eventId ? evById.get(l.eventId) : null; if(!ev) return l;
@@ -7755,6 +7915,7 @@
     return `<div class="guest-author" style="font-size:10.5px;color:var(--ink-soft);opacity:.75;margin-top:3px;">записал(а): ${escapeHtml(g.addedBy)}${t ? ' · ' + escapeHtml(t) : ''}</div>`;
   }
   async function saveEvents(){
+    try{ stampEventAuthors(); }catch(err){ console.warn('event authors', err); }
     try{ stampGuestAuthors(); }catch(err){ console.warn('guest authors', err); }
     // керамика (300 ₽ Василене + 150 ₽ студии за изделие) и смола — пересчитываем перед каждым сохранением,
     // чтобы себестоимость вписывалась сразу при создании мероприятия и обновлялась при изменении гостей/изделий
@@ -8145,13 +8306,16 @@
   // ЗП менеджеров в чистой прибыли: по каждому менеджеру из MANAGER_LIST — по умолчанию авто-расчёт (оклад + проценты),
   // но владелец может вписать свою сумму на месяц (netProfitManual[ym].managers = {имя: сумма})
   function computeManagersPayForMonth(ym){
-    const auto = computeManagerSalaryForMonth(ym).total;
+    const calc = computeManagerSalaryForMonth(ym);
+    const auto = calc.total;
     const ov = ((state.netProfitManual && state.netProfitManual[ym]) || {}).managers || {};
     const rows = MANAGER_LIST.map(name=>{
       const v = ov[name];
       const edited = v!==undefined && v!==null && v!=='' && !isNaN(Number(v));
       const adj = managerAdjSum(ym, name);
-      return { name, amount: (edited ? Number(v) : auto) + adj, edited, auto, adj };
+      const pm = Array.isArray(calc.perManager) ? calc.perManager.find(x=> x.name === name) : null; // с декабря 2026 у каждого своя сумма (фонд по сменам, нарушения)
+      const autoN = pm ? pm.total : auto;
+      return { name, amount: (edited ? Number(v) : autoN) + adj, edited, auto: autoN, adj };
     });
     return { auto, rows, total: rows.reduce((s,r)=>s+r.amount,0) };
   }
@@ -8197,7 +8361,92 @@
       revenueTiers: MANAGER_V2.revenueTiers, convTiers: MANAGER_V2.convTiers,
       total: MANAGER_V2.base + bonusRevenue + bonusConv };
   }
+
+  // ===== Мотивация менеджеров с декабря 2026 (документ «Мотивация менеджеров, декабрь 2026») =====
+  // Оклад 35 000 + бонус за общий план отдела (одинаково обоим) + 5% от перевыполнения (фонд, делится по сменам)
+  // + бонус за ОБЩУЮ конверсию отдела (по решению руководителя — не личную) − 2 000 ₽ из бонуса за план за каждое нарушение.
+  // Выручка отдела — деньги, пришедшие в кассу в этом месяце по мероприятиям этого месяца, + сертификаты, изделия и заказы месяца.
+  const MANAGER_MOTIVATION_V3_FROM = '2026-12';
+  const MANAGER_V3 = { base: 35000, plan: 2750000,
+    planTiers: [ { from: 100, bonus: 35000 }, { from: 90, bonus: 25000 }, { from: 60, bonus: 12000 } ],
+    overPct: 5, convTarget: 60, convTiers: [ { from: 60, bonus: 10000 }, { from: 54, bonus: 4000 } ], convExtraAbove: 70, convExtra: 3000, penalty: 2000 };
+  // выручка отдела: оплаты по мероприятиям месяца + сертификаты, изделия, заказы месяца
+  function deptRevenueByPay(ym){
+    const amt = x=> (x!==undefined && x!==null && !isNaN(x)) ? Number(x) : 0;
+    const r = { events: 0, certs: 0, items: 0, orders: 0, noLogN: 0, noLogSum: 0 };
+    (state.events||[]).forEach(e=>{
+      if(!e || e.status === 'cancelled') return;
+      const pays = Array.isArray(e.payments) ? e.payments : [];
+      if(!pays.length){ // оплаты не внесены в журнал — берём цену по дате мероприятия, чтобы не потерять выручку
+        if(e.date && e.date.startsWith(ym) && amt(e.price) > 0){ r.events += amt(e.price); r.noLogN++; r.noLogSum += amt(e.price); }
+        return;
+      }
+      // мероприятия месяца — только деньги, пришедшие в кассу в этом же месяце
+      // (предоплата в прошлом месяце за это мероприятие и предоплата сейчас за следующий месяц не считаются)
+      if(!(e.date && e.date.startsWith(ym))) return;
+      pays.forEach(p=>{
+        if(!p || p.certRedemptionRef || p.source === 'Сертификат') return; // деньги за сертификат уже учтены при его продаже
+        const d = p.date || (p.ts ? fmtDate(new Date(p.ts)) : '');
+        if(d && d.startsWith(ym)) r.events += amt(p.amount);
+      });
+    });
+    (state.certificates||[]).forEach(c=>{ if(c && c.saleDate && c.saleDate.startsWith(ym) && c.purpose !== 'marketing' && c.status !== 'refunded') r.certs += amt(c.amount); });
+    (state.itemSales||[]).forEach(x=>{ if(x && x.date && x.date.startsWith(ym)) r.items += itemMoneyRev(x); });
+    (state.orders||[]).forEach(o=>{ if(o && o.date && o.date.startsWith(ym)) r.orders += amt(o.revenue); });
+    r.total = Math.round(r.events + r.certs + r.items + r.orders);
+    return r;
+  }
+  function mgrV3Cfg(ym){ const p = (state.monthlyPlans && state.monthlyPlans[ym]) || {}; return { ...MANAGER_V3, plan: Number(p.mgrPlan) > 0 ? Number(p.mgrPlan) : MANAGER_V3.plan }; }
+  function computeManagerSalaryV3(ym){
+    const C = mgrV3Cfg(ym);
+    const [Y, M] = ym.split('-').map(Number);
+    const R = deptRevenueByPay(ym); const revenue = R.total;
+    const revenuePct = C.plan > 0 ? revenue / C.plan * 100 : 0;
+    const planTier = C.planTiers.find(t=> revenue >= C.plan * t.from / 100);
+    const bonusRevenue = planTier ? planTier.bonus : 0;
+    const nextT = C.planTiers.slice().reverse().find(t=> revenue < C.plan * t.from / 100);
+    const overAmount = Math.max(0, revenue - C.plan);
+    const fund = Math.round(overAmount * C.overPct / 100);
+    // конверсия — общая по отделу: заявки месяца → продажи до дня фиксации (15-е следующего месяца)
+    const cutDay = Math.min(28, Math.max(1, Number(payFor(ym).mgrConvCutDay) || 15));
+    const convCut = fmtDate(new Date(Y, M, cutDay));
+    const convFinal = todayStr() > convCut;
+    const leads = (state.leads||[]).filter(l=> l.requestDate && l.requestDate.startsWith(ym));
+    const sold = leads.filter(l=>{ if(!l.sold) return false; const d = leadSaleDay(l); return !d || d <= convCut; }).length;
+    const conv = leads.length ? sold / leads.length * 100 : 0;
+    const cF = Math.floor(conv * 10) / 10;
+    const convTier = C.convTiers.find(t=> cF >= t.from);
+    const convExtra = conv > C.convExtraAbove ? C.convExtra : 0;
+    const bonusConv = (convTier ? convTier.bonus : 0) + convExtra;
+    const nextConvT = conv > C.convExtraAbove ? null : (C.convTiers.slice().reverse().find(t=> cF < t.from) || { from: C.convExtraAbove + 0.1, bonus: C.convTiers[0].bonus + C.convExtra });
+    // по менеджерам: смены (для деления фонда) и нарушения
+    const P = (state.monthlyPlans && state.monthlyPlans[ym]) || {}; const viol = P.mgrViolations || {};
+    const shifts = {}; Object.keys(state.managerShifts||{}).forEach(d=>{ if(!d.startsWith(ym)) return; const n = mgrNorm(managerCanon(state.managerShifts[d])); if(n) shifts[n] = (shifts[n]||0) + 1; });
+    const names = MANAGER_LIST.slice();
+    const shOf = (name)=> shifts[mgrNorm(managerCanon(name))] || 0;
+    const shTotal = names.reduce((a,n)=> a + shOf(n), 0);
+    const perManager = names.map(name=>{
+      const sh = shOf(name);
+      const share = shTotal > 0 ? Math.round(fund * sh / shTotal) : Math.round(fund / Math.max(1, names.length));
+      const v = Math.max(0, Number(viol[name]) || 0);
+      const penalty = Math.min(bonusRevenue, v * C.penalty);
+      return { name, shifts: sh, fundShare: share, violations: v, penalty, planBonus: bonusRevenue - penalty, convBonus: bonusConv,
+        total: C.base + (bonusRevenue - penalty) + share + bonusConv };
+    });
+    const eqShare = Math.round(fund / Math.max(1, names.length));
+    // ступени в % — для полосок «До бонуса»
+    const convPlan = C.convTarget, convPct = convPlan > 0 ? conv / convPlan * 100 : 0;
+    return { scheme:'v3', cfg: C, base: C.base, revenue, factOnly: revenue, revenueBreak: R, revenuePlan: C.plan, revenuePct, bonusRevenue,
+      overAmount, fund, perManager, shTotal,
+      leadsCount: leads.length, soldCount: sold, conv, convPlan, convPct, bonusConv, convExtra, convCut, convFinal,
+      nextRev: nextT ? { bonus: nextT.bonus, need: Math.max(0, Math.ceil(C.plan * nextT.from / 100 - revenue)) } : null,
+      nextConv: nextConvT ? { bonus: nextConvT.bonus, needPct: nextConvT.from } : null,
+      revenueTiers: C.planTiers.map(t=> ({ from: t.from, bonus: t.bonus })),
+      convTiers: [ { from: Math.round((C.convExtraAbove + 0.1) / convPlan * 1000) / 10, bonus: C.convTiers[0].bonus + C.convExtra }, ...C.convTiers.map(t=> ({ from: Math.round(t.from / convPlan * 1000) / 10, bonus: t.bonus })) ],
+      total: C.base + bonusRevenue + eqShare + bonusConv };
+  }
   function computeManagerSalaryForMonth(ym){
+    if(ym >= MANAGER_MOTIVATION_V3_FROM) return computeManagerSalaryV3(ym);
     if(ym >= MANAGER_MOTIVATION_V2_FROM) return computeManagerSalaryV2(ym);
     const revenueByStatus = { confirmed: 0, tentative: 0 };
     // "Выездные" считаем вместе с "Частником" (та же ставка) — выездное мероприятие такая же
@@ -8512,6 +8761,9 @@
   }
   async function saveCertificates(){
     stampSeller(state.certificates, state._certificatesBaseline);
+    // списания, добавленные вручную в карточке сертификата, — тоже с именем
+    try{ const bm = new Map((state._certificatesBaseline||[]).filter(Boolean).map(c=> [c.id, new Set((c.redemptions||[]).map(r=> r && r.id))])); const who = feedWho(); const now = new Date().toISOString();
+      (state.certificates||[]).forEach(c=> (c && Array.isArray(c.redemptions) ? c.redemptions : []).forEach(r=>{ if(r && !r.by && !(bm.get(c.id)||new Set()).has(r.id)){ r.by = who; r.at = now; } })); }catch(e){}
     await saveCollectionMerged('certificates', state.certificates, state._certificatesBaseline, (finalArr)=>{
       state.certificates = finalArr;
       state._certificatesBaseline = JSON.parse(JSON.stringify(finalArr));
@@ -8931,6 +9183,49 @@
     return `<div style="font-size:10.5px;color:var(--ink-soft);margin-top:2px;">${escapeHtml(parts.join(' · '))}</div>`;
   }
   function bookWhoOf(r){ return (r && r.createdBy) || '— не записано'; }
+  // ===== 👤 «кто и когда»: одна строка под записью — имя сотрудника, дата и время (по Омску) =====
+  function whoWhenTs(iso){
+    if(!iso) return ''; const d = new Date(iso); if(isNaN(d)) return '';
+    try{ return d.toLocaleString('ru-RU', { day:'numeric', month:'short', hour:'2-digit', minute:'2-digit', timeZone:'Asia/Omsk' }); }catch(e){ return d.toLocaleString('ru-RU'); }
+  }
+  function whoLineHtml(parts){
+    const txt = (parts||[]).filter(x=> x && x.by).map(x=> (x.icon ? x.icon + ' ' : '') + x.verb + ' ' + x.by + (x.at ? ' · ' + whoWhenTs(x.at) : '')).join('  ·  ');
+    return txt ? `<div class="who-line">${escapeHtml(txt)}</div>` : '';
+  }
+  // кто создал мероприятие: поле createdBy, а у старых — первая запись истории, если это создание
+  function evCreatedInfo(e){
+    if(!e) return null;
+    if(e.createdBy) return { by: e.createdBy, at: e.createdAt || '' };
+    const log = Array.isArray(e.editLog) ? e.editLog : [];
+    const first = log[0]; if(first && /создан/.test(String(first.diff||''))) return { by: first.who || '', at: first.ts || '' };
+    return null;
+  }
+  function evEditedInfo(e){
+    const log = (e && Array.isArray(e.editLog)) ? e.editLog : [];
+    const last = log[log.length - 1]; if(!last || /создан/.test(String(last.diff||''))) return null;
+    return { by: last.who || '', at: last.ts || '' };
+  }
+  function evWhoHtml(e){
+    const c = evCreatedInfo(e), ed = evEditedInfo(e);
+    const parts = [ c ? { icon:'✍', verb:'создал(а)', by: c.by, at: c.at } : { icon:'✍', verb:'создал(а)', by:'— не записано' }, ed ? { icon:'✎', verb:'последнее изменение:', by: ed.by, at: ed.at } : null ];
+    return whoLineHtml(parts);
+  }
+  // новые мероприятия, оплаты в них — с именем того, кто их внёс (ставится при сохранении, для любого способа добавления)
+  function stampEventAuthors(){
+    const base = new Map((state._eventsBaseline||[]).filter(Boolean).map(x=> [x.id, x]));
+    let who = ''; try{ who = feedWho(); }catch(e){ who = ROLE_LABELS[state.currentRole] || ''; }
+    const now = new Date().toISOString();
+    const payKey = (q)=> q ? (q.id || ((q.ts||'') + '|' + (q.amount||'') + '|' + (q.source||''))) : '';
+    (state.events||[]).forEach(e=>{
+      if(!e) return; const b = base.get(e.id);
+      if(!b){ if(!e.createdBy){ e.createdBy = who; e.createdAt = e.createdAt || now; e.createdRole = state.currentRole || ''; } }
+      else if(!e.createdBy && b.createdBy){ e.createdBy = b.createdBy; e.createdAt = b.createdAt || ''; }
+      if(Array.isArray(e.payments) && e.payments.length){
+        const old = new Set(((b && b.payments) || []).map(payKey));
+        e.payments.forEach(q=>{ if(q && !q.by && !old.has(payKey(q)) && !q.certRedemptionRef && !q.fromBook){ q.by = who; q.byAt = now; } });
+      }
+    });
+  }
   // сводка «кто сколько провёл» за период: доходы по способам оплаты и расходы по источникам
   function bookWhoSummaryHtml(inPeriod, kind){
     if(bookTotalsHidden(state.currentRole)) return '';
@@ -9552,14 +9847,14 @@
         <div style="font-size:12.5px;font-family:var(--font-mono);">${r.date ? formatDateText(r.date) : ''}</div>
         <div style="font-size:12.5px;font-family:var(--font-mono);">${formatMoney(r.amount||0)}</div>
         <span></span>
-      </div>
+      </div>${r.by ? `<div class="who-line" style="margin:-2px 0 6px;">списал(а): ${escapeHtml(r.by)}${r.at ? ' · ' + escapeHtml(whoWhenTs(r.at)) : ''}</div>` : ''}
     ` : `
       <div class="mi-row" data-rd-idx="${i}" style="grid-template-columns: 1.4fr 90px 90px 32px;">
         <input type="text" class="rd-event" value="${escapeHtml(r.eventId ? (eventSelectOptions().find(o=>o.id===r.eventId)?.label || '') : '')}" placeholder="Мероприятие" list="rd-event-options">
         <input type="date" class="rd-date" value="${r.date||''}">
         <input type="number" class="rd-amount" value="${r.amount!==undefined&&r.amount!==null?r.amount:''}" min="0" step="50" placeholder="₽">
         <button type="button" class="rd-del" data-idx="${i}" title="Удалить">✕</button>
-      </div>
+      </div>${r.by ? `<div class="who-line" style="margin:-2px 0 6px;">списал(а): ${escapeHtml(r.by)}${r.at ? ' · ' + escapeHtml(whoWhenTs(r.at)) : ''}</div>` : ''}
     `).join('');
   }
   // «вилка» цены: ступени «от N гостей — сумма». Админ меняет число гостей — прогнозная выручка и остаток пересчитываются сами
@@ -9708,6 +10003,7 @@
   }
 
   function render(){
+    window.__renderGen = (window.__renderGen || 0) + 1;
     const app = document.getElementById('app');
     if(!state.loaded){ app.innerHTML = '<div class="loading-note">Загружаю расписание…</div>'; return; }
 
@@ -9731,7 +10027,7 @@
     if(!state._pkgFreezeTried && state.currentRole === 'owner'){ state._pkgFreezeTried = true; setTimeout(()=>{ autoFreezeMasterPkgPlan().then(()=>{ refreshVirtualSalaryAdj(); }); }, 2000); }
 
     try{ managerLandingOnce(); }catch(e){}
-    if(!state._tasksSweepTried && ['owner','admin','manager','assistant'].includes(state.currentRole)){ state._tasksSweepTried = true; setTimeout(()=>{ leadSaleDateRepairOnce().catch(e=> console.warn('sale date repair', e)).then(()=> leadsCancelSync()).catch(e=> console.warn('cancel sync', e)).then(()=> leadsRestore20261203Once()).catch(e=> console.warn('lead restore', e)).then(()=> leadTasksHealthSweep()).catch(e=> console.warn('tasks sweep', e)); }, 2500); }
+    if(!state._tasksSweepTried && ['owner','admin','manager','assistant'].includes(state.currentRole)){ state._tasksSweepTried = true; setTimeout(()=>{ leadSaleDateRepairOnce().catch(e=> console.warn('sale date repair', e)).then(()=> leadsCancelSync()).catch(e=> console.warn('cancel sync', e)).then(()=> leadTasksHealthSweep()).catch(e=> console.warn('tasks sweep', e)); }, 2500); }
     if(state.currentRole === 'owner' && !state._mgrFixTried && state.unlocked){ state._mgrFixTried = true; setTimeout(()=>{ managersRosterFixOnce().catch(()=>{}); }, 1500); }
     try{ qlEnsureFab(); }catch(e){}
     try{ tdEnsureFab(); }catch(e){}
@@ -10344,48 +10640,87 @@
       if(usePhone){ const dg = hay.replace(/\D/g,''); if(dg.includes(qDigits)) return true; }
       return tokens.every(t=> hay.includes(t));
     };
+    // кэш «строк для поиска» по каждой записи: строится при первом наборе и живёт до следующей перерисовки
+    // (набор текста перерисовку не вызывает) — на телефоне каждая следующая буква ищется в разы быстрее
+    const gen = window.__renderGen || 0;
+    if(!window.__gsCache || window.__gsCache.gen !== gen) window.__gsCache = { gen, m: new WeakMap() };
+    const cache = window.__gsCache.m;
+    const hitO = (obj, fieldsFn)=>{
+      let h = cache.get(obj);
+      if(!h){ const t = norm(fieldsFn().filter(v=>v!==undefined && v!==null && v!=='').join(' ')); h = { t, d: t.replace(/\D/g,'') }; cache.set(obj, h); }
+      if(usePhone && h.d.includes(qDigits)) return true;
+      return tokens.every(t=> h.t.includes(t));
+    };
     const dateText = d=> d ? formatDateText(d) + ' ' + d.split('-').reverse().join('.') + ' ' + d : '';
     const today = todayStr();
     const res = [];
     const role = state.currentRole;
     state.events.forEach(e=>{
-      const gl = Array.isArray(e.guestList) ? e.guestList.map(g=>[g && g.name, g && g.phone, g && g.contact].join(' ')).join(' ') : '';
-      if(hit([e.title, e.product, e.host, (e.additionalHosts||[]).join ? (e.additionalHosts||[]).join(' ') : '', e.guestName, e.companyName, e.notes, gl, dateText(e.date)])){
+      const gl = ()=> Array.isArray(e.guestList) ? e.guestList.map(g=>[g && g.name, g && g.phone, g && g.contact].join(' ')).join(' ') : '';
+      if(hitO(e, ()=>[e.title, e.product, e.host, (e.additionalHosts||[]).join ? (e.additionalHosts||[]).join(' ') : '', e.guestName, e.companyName, e.notes, gl(), dateText(e.date)])){
         res.push({ type:'event', id:e.id, grp:0, key: e.date ? (e.date >= today ? 0 : 1) + '|' + (e.date >= today ? e.date : String(99999999 - parseInt(e.date.replace(/-/g,''),10)).padStart(8,'0')) : '2|',
           label: `📅 ${e.title||'Без названия'}${e.status==='cancelled'?' (отменено)':''}`,
-          sub: `${e.date?formatDateText(e.date):''}${e.time?' '+e.time:''} · ${e.host||'без ведущего'}${e.guestName?' · '+e.guestName:''}` });
+          sub: `${e.date?formatDateText(e.date):''}${e.time?' '+e.time:''} · ${e.host||'без ведущего'}${e.guestName?' · '+e.guestName:''}${(()=>{ // какой гость подошёл под поиск (имя или телефон)
+            const g = (Array.isArray(e.guestList) ? e.guestList : []).find(g=>{ if(!g) return false; const h = norm([g.name, g.phone, g.contact].join(' ')); return (usePhone && h.replace(/\D/g,'').includes(qDigits)) || tokens.every(t=> h.includes(t)); });
+            return g ? ' · 👤 ' + (g.name || '') + (g.phone ? ' ' + g.phone : '') : ''; })()}` });
       }
     });
     if(roleCanAccessManagersTab(role)){
       state.leads.forEach(l=>{
-        if(hit([l.contact, l.name, l.phone, l.source, l.product, l.comment, l.note, dateText(l.requestDate)])){
+        if(hitO(l, ()=>[l.contact, l.name, l.phone, l.source, l.product, l.comment, l.note, dateText(l.requestDate)])){
           res.push({ type:'lead', id:l.id, grp:1, key:'', label: `📝 Заявка: ${l.contact||l.name||''}`,
             sub: `${l.requestDate?formatDateText(l.requestDate):''} · ${l.source||''} · ${l.product||''}${l.sold||l.saleDate?' · продано':''}` });
         }
       });
       state.certificates.forEach(c=>{
-        if(hit([c.number, c.ownerName, c.ownerContact, c.comment, c.certType, dateText(c.saleDate)])){
+        if(hitO(c, ()=>[c.number, c.ownerName, c.ownerContact, c.comment, c.certType, dateText(c.saleDate)])){
           res.push({ type:'certificate', id:c.id, grp:2, key:'', label: `🎁 Сертификат №${c.number} · ${c.ownerName||''}`,
             sub: `${c.saleDate?formatDateText(c.saleDate):''} · ${formatMoney(c.amount||0)}${c.ownerContact?' · '+c.ownerContact:''}` });
         }
       });
       state.orders.forEach(o=>{
-        if(hit([o.masterName, o.comment, dateText(o.date)])){
+        if(hitO(o, ()=>[o.masterName, o.comment, dateText(o.date)])){
           res.push({ type:'order', id:o.id, grp:3, key:'', label: `📦 Заказ: ${(o.comment||'').split('\n')[0] || o.masterName || ''}`,
             sub: `${o.date?formatDateText(o.date):''} · ${o.masterName||''} · ${formatMoney(o.revenue||0)}` });
         }
       });
       (state.refunds||[]).forEach(r=>{
-        if(['owner','admin','assistant'].includes(role) && hit([r.fullName, r.reason, r.amount, dateText(r.requestDate)])){
+        if(['owner','admin','assistant'].includes(role) && hitO(r, ()=>[r.fullName, r.reason, r.amount, dateText(r.requestDate)])){
           res.push({ type:'refund', id:r.id, grp:4, key:'', label: `↩️ Возврат: ${r.fullName||''}`,
             sub: `${r.requestDate?formatDateText(r.requestDate):''} · ${formatMoney(r.amount||0)} · ${r.reason||''}` });
+        }
+      });
+    }
+    if(!roleCanAccessManagersTab(role) && ['hostess'].includes(role)){
+      state.certificates.forEach(c=>{
+        if(hitO(c, ()=>[c.number, c.ownerName, c.ownerContact, c.comment, c.certType, c.soldBy, dateText(c.saleDate)])){
+          res.push({ type:'certificate', id:c.id, grp:2, key:'', label: `🎁 Сертификат №${c.number} · ${c.ownerName||''}`,
+            sub: `${c.saleDate?formatDateText(c.saleDate):''} · ${formatMoney(c.amount||0)}${c.ownerContact?' · '+c.ownerContact:''}` });
+        }
+      });
+    }
+    if(['owner','admin','assistant','hostess','manager'].includes(role)){
+      (state.itemSales||[]).forEach(x=>{
+        if(hitO(x, ()=>[x.masterName, x.comment, x.source, x.soldBy, x.revenue, dateText(x.date)])){
+          res.push({ type:'itemsale', id:x.id, grp:3, key:'', label: `🛍 Изделие: ${(x.comment||'').split('\n')[0] || x.masterName || ''}`,
+            sub: `${x.date?formatDateText(x.date):''} · ${x.masterName||''} · ${formatMoney(x.revenue||0)}${x.soldBy?' · продал(а) '+x.soldBy:''}` });
+        }
+      });
+    }
+    if(['owner','admin','assistant'].includes(role)){
+      (state.expenses||[]).forEach(x=>{
+        if(x.autoFromPayment || x.autoFromEvent) return;
+        if(role !== 'owner' && (x.ownerOnly || x.category==='Аренда' || x.category==='Зарплата')) return;
+        if(hitO(x, ()=>[x.comment, x.category, x.direction, x.master, x.responsible, x.source, x.amount, x.createdBy, dateText(x.date)])){
+          res.push({ type:'expense', id:x.id, grp:6, key:'', label: `💸 Расход ${formatMoney(x.amount||0)} · ${x.category||''}`,
+            sub: `${x.date?formatDateText(x.date):''} · ${x.source||''} · ${(x.comment||'').replace(/\n/g,' ')}` });
         }
       });
     }
     if(['owner','admin','assistant'].includes(role)){
       state.incomes.forEach(i=>{
         if(i.autoFromPayment) return;
-        if(hit([i.comment, i.product, i.account, i.amount, dateText(i.date)])){
+        if(hitO(i, ()=>[i.comment, i.product, i.account, i.amount, dateText(i.date)])){
           res.push({ type:'income', id:i.id, grp:5, key:'', label: `💰 Доход ${formatMoney(i.amount||0)} · ${i.product||''}`,
             sub: `${i.date?formatDateText(i.date):''} · ${i.account||''} · ${(i.comment||'').replace(/\n/g,' ')}` });
         }
@@ -15079,7 +15414,7 @@
           <div class="num">№${escapeHtml(String(c.number))}${c.hasReceiptPhoto?' <span title="Есть фото чека" style="font-size:12px;">📎</span>':''}</div>
           <div class="cell">${escapeHtml(c.channel||'')}</div>
           <div class="cell">${escapeHtml(c.certType||'')}${c.ownerName?'<br><span style="color:var(--ink-soft);font-size:11px;">👤 '+escapeHtml(c.ownerName)+'</span>':''}</div>
-          <div class="cell">${c.saleDate ? formatDateText(c.saleDate) : ''}${(c.status==='used'||c.status==='partial')&&certSpentTotal(c)>0?'<br><span style="color:'+(certRemaining(c)>0?'var(--status-blue)':'var(--status-green)')+';font-size:11px;">ост. '+formatMoney(certRemaining(c))+'</span>':''}</div>
+          <div class="cell">${c.saleDate ? formatDateText(c.saleDate) : ''}${c.soldBy ? '<div class="who-line">продал(а): ' + escapeHtml(c.soldBy) + (c.soldAt ? ' · ' + escapeHtml(whoWhenTs(c.soldAt)) : '') + '</div>' : ''}${(c.status==='used'||c.status==='partial')&&certSpentTotal(c)>0?'<br><span style="color:'+(certRemaining(c)>0?'var(--status-blue)':'var(--status-green)')+';font-size:11px;">ост. '+formatMoney(certRemaining(c))+'</span>':''}</div>
           <div class="amount">${c.amount!==undefined&&c.amount!==null ? formatMoney(c.amount) : ''}</div>
           <div><span class="cert-badge ${c.status||'in_progress'}">${CERT_STATUS_LABEL[c.status||'in_progress']}</span></div>
           <div class="comment">${c.purpose==='marketing'?'<span style="color:var(--status-blue);">📣 Маркетинг</span> · ':''}${c.certKind==='specific'?'🎯 '+escapeHtml(c.specificEventType||'МК')+(c.comment?' · ':''):''}${escapeHtml(c.comment||'')}</div>
@@ -15352,8 +15687,12 @@
   }
 
   function renderRefundsView(){
-    const { navHtml, period } = buildPeriodNav('refundsCursor', 'refundsMode', 'refunds-nav');
-    const refundsAll = state.refunds.filter(r=>period.inPeriod(r.requestDate));
+    const { navHtml: navHtml0, period } = buildPeriodNav('refundsCursor', 'refundsMode', 'refunds-nav');
+    // 🔎 поиск по всем возвратам за всё время
+    const rfdQ = refNorm(state.rfdQ || '').trim();
+    const rfdHay = (r)=> [atsDateHay(r.requestDate), atsDateHay(r.paymentDate), r.fullName, r.phone, r.contact, r.reason, r.source, r.comment, r.amount, r.amount ? formatMoney(r.amount) : ''].filter(Boolean).join(' | ');
+    const navHtml = allTimeSearchBar('rfd-q', 'rfdQ', '🔎 Поиск по всем возвратам: ФИО, телефон, причина, сумма, дата…') + (rfdQ ? `<div style="font-size:12px;color:var(--ink-soft);font-family:var(--font-mono);margin:4px 0 8px;">🔎 За всё время</div>` : navHtml0);
+    const refundsAll = state.refunds.filter(r=> rfdQ ? atsMatch(rfdQ, rfdHay(r)) : period.inPeriod(r.requestDate));
     const refunds = [...refundsAll].sort((a,b)=> (b.requestDate||'').localeCompare(a.requestDate||''));
     const totalAmount = refundsAll.reduce((s,r)=> s + ((r.amount!==undefined&&r.amount!==null&&!isNaN(r.amount))?Number(r.amount):0), 0);
     return navHtml + `
@@ -15390,6 +15729,15 @@
     if(msSalPrev) msSalPrev.onclick = ()=>{ state.managerSalaryCursor = new Date(state.managerSalaryCursor.getFullYear(), state.managerSalaryCursor.getMonth()-1, 1); render(); };
     if(msSalNext) msSalNext.onclick = ()=>{ state.managerSalaryCursor = new Date(state.managerSalaryCursor.getFullYear(), state.managerSalaryCursor.getMonth()+1, 1); render(); };
     if(msSalToday) msSalToday.onclick = ()=>{ state.managerSalaryCursor = new Date(new Date().getFullYear(), new Date().getMonth(), 1); render(); };
+    // мотивация с декабря 2026: план отдела и нарушения (руководитель, ассистент)
+    { const ymS = ()=>{ const c = state.managerSalaryCursor; return c.getFullYear() + '-' + pad(c.getMonth()+1); };
+      const savePlanPatch = async (patch, msg)=>{ if(!state.monthlyPlans) state.monthlyPlans = {}; const ym = ymS(); state.monthlyPlans[ym] = { ...(state.monthlyPlans[ym] || {}), ...patch };
+        try{ await saveMonthlyPlans(); showToast(msg); try{ recordAction('ЗП менеджеров: ' + msg, ym + ' · ' + JSON.stringify(patch), { silent: true }); }catch(e){} render(); }catch(e){ showGapWarningBanner('Не удалось сохранить — проверьте интернет.'); } };
+      const ps = document.getElementById('mv3-plan-save');
+      if(ps) ps.onclick = ()=>{ const v = parseInt(document.getElementById('mv3-plan').value) || 0; if(v <= 0){ showGapWarningBanner('Впишите план больше нуля.'); return; } savePlanPatch({ mgrPlan: v }, '✓ План отдела сохранён'); };
+      const vs = document.getElementById('mv3-viol-save');
+      if(vs) vs.onclick = ()=>{ const v = {}; document.querySelectorAll('.mv3-viol').forEach(i=>{ const n = Math.max(0, parseInt(i.value) || 0); if(n) v[i.dataset.name] = n; }); savePlanPatch({ mgrViolations: v }, '✓ Нарушения сохранены'); };
+    }
     attachDismissCalc();
 
     attachPeriodNav('refundsCursor', 'refundsMode', 'refunds-nav');
@@ -15557,6 +15905,7 @@
         if(f){ f.focus(); const v = f.value; f.value=''; f.value = v; }
       };
     }
+    try{ bindAllTimeSearch('rfd-q', 'rfdQ'); bindAllTimeSearch('is-q', 'isQ'); bindAllTimeSearch('or-q', 'orQ'); }catch(e){}
     const addRefundBtn = document.getElementById('btn-add-refund');
     if(addRefundBtn) addRefundBtn.onclick = ()=>{
       requireUnlock(()=>{
@@ -16655,7 +17004,6 @@
   // Что поменяли — пишем в 'lead-saledate-fix-v1' (для проверки).
   async function leadSaleDateRepairOnce(){
     if(!['owner','manager'].includes(state.currentRole)) return;
-    if(state._leadsLoaded !== true || state._eventsLoaded !== true) return; // данные не загрузились — не трогаем заявки
     const KEY = 'lead-saledate-fix-v1';
     try{ const r = await window.storage.get(KEY, true); if(r && r.value) return; }catch(e){ return; }
     const evById = new Map((state.events||[]).map(e=> [e.id, e]));
@@ -16679,52 +17027,8 @@
     try{ await window.storage.set(KEY, JSON.stringify({ at: new Date().toISOString(), by: state.loggedInManagerName || state.currentRole, fixed }), true); }catch(e){}
     if(fixed.length) console.info('lead sale date repair:', fixed.length, fixed);
   }
-  // ===== Разовое восстановление продаж после сбоя 03.12.2026 (17:47 Омск) =====
-  // Тогда автопроверка на устройстве с незагрузившимися мероприятиями вернула 264 проданные заявки в «КП».
-  // Здесь — данные продаж из копии от 02.12 и из истории заявок. Возвращаем ТОЛЬКО те заявки, которые до сих пор
-  // в состоянии «после сбоя» (КП, не продано, с пометкой «Мероприятие продажи удалено»): если менеджер уже
-  // что-то с заявкой сделал — не трогаем. Сохранение обычное, с слиянием — чужие правки не затираются.
-  const LEAD_RESTORE_20261203 = {"imp-9c592f4b32dd":["2026-09-24","","emuh0eysvi4yrc","","",1],"imp-6659f6218482":["2026-09-17","","emul92ul3dgfz0","","",1],"imp-c70a891a86c6":["2026-09-10","","imp-d1625c56e3dc","","",1],"imp-132b44ef0232":["2026-09-25","","emuiaes4pwqsy1","","",1],"imp-98f9d4bb7909":["2026-09-18","","emuiduvggg2yze","","",1],"imp-e47da9687a4f":["2026-09-15","","emu4ds1ulgbwfb","","",1],"imp-7de8881dfbc1":["2026-09-14","","emuibwv2fip89t","","",1],"imp-f174e902ee5b":["2026-09-18","","emu9mumke78y6z","","",1],"imp-2dd7c5a0f0e8":["2026-09-16","","imp-25971afe1679","","",1],"imp-e5c7f8c05bf0":["2026-09-16","","emu6yqfow3cdvc","","",1],"imp-6780d865dc75":["2026-09-14","","emu9mc80i1aoqa","","",1],"emuktdh6vshr2r":["2026-09-28","","emukwun1uovyjq","","",1],"emuktghu7qvb9a":["2026-09-28","","emukv4sgw1j0mk","","",1],"emuktnp0drs4v0":["2026-09-28","","emukzd40o7ykuf","","",1],"emuktrlc118rrf":["2026-09-27","","emujr0ljel0z81","","",1],"emukuyrqry2qf6":["2026-10-01","event","emup737e5rtsm6","","2026-11-15T06:35:35.593Z",1],"emumqo6095e7kg":["2026-09-30","","emunkuxxc5o5qj","","",1],"emumr0dcgg8d5g":["2026-09-29","","emumqw4z6ip1kj","","",1],"emunizydiitwcl":["2026-09-14","","emu9ili6e1js3e","","",1],"emunj2n3ygqml2":["2026-09-22","","emuhym3zwv6qkd","","",1],"emunjf8k6h3qq3":["2026-09-16","","emu9jaeypdlats","","",1],"emunjkd64n0bg3":["2026-09-17","","emump8vlcvh0ri","","",1],"emunk0d1feeo40":["2026-09-17","","emu9jis367ec4h","","",1],"emunk4imxkco9n":["2026-09-17","","emudy2tx4ybb3h","","",1],"emunkc4zbuaji1":["2026-09-20","","emu9n13mj4ivcv","","",1],"emunkel0o8zopg":["2026-09-19","","emu9mxu4kb4jtd","","",1],"emunki0hb86qao":["2026-09-19","","emunkkrjkl9o8j","","",1],"emunkrx9zm5tpe":["2026-09-20","","emunktz55vb1fn","","",1],"emunkye5r9fg6b":["2026-09-24","","emuiaj8wnnlelt","","",1],"emunl0smn1ucc7":["2026-09-22","","emuiccz6u56pac","","",1],"emunl3umc6u2vf":["2026-09-21","","emuifuk0wmzze3","","",1],"emunl68fl912xl":["2026-09-26","","emuiaty2hvu9nb","","",1],"emunlcbfp5igxc":["2026-11-19","event","emwn4g54uiglsz","","2026-11-22T05:08:07.959Z",1],"emunm3s6tmsduq":["2026-09-25","","emuicxz8onqlym","","",1],"emunm7ders6t1u":["2026-10-16","event","emutfssl7o3g6o","","",1],"emunm9s96qzxiz":["2026-09-23","","emuiaremi189ce","","",1],"emunmgh70qn92c":["2026-09-23","","emui9szobezqqb","","",1],"emunmk2cy9mj04":["2026-09-24","","emunmsged53hti","","",1],"emunmxo8v2vi7o":["2026-09-24","","emuh0ueze70jc2","","",1],"emunn013tc07ik":["2026-09-26","","emuie4pr2deyfj","","",1],"emunn45qhgca42":["2026-10-11","event","emuxoqzvn2yx14","","",1],"emunn6e7nhxwwr":["2026-09-26","event","emuifuk0wmzze3","","2026-11-01T07:06:15.756Z",1],"emunpcyd4d3ocr":["2026-09-25","","emui0redlmblab","","",1],"emunpg5p95tnlz":["2026-09-28","","emukybzp7413ec","","",1],"emunphy3h0lemo":["2026-09-25","","emumo4uyh3njcn","","",1],"emunpjzgwhw7of":["2026-09-25","","emuia5i6gppp5w","","",1],"emunplp0k476zw":["2026-09-25","","emuiay4pwnfb2g","","",1],"emunpn9w755tz6":["2026-10-18","event","emuigi9qz7b4si","","2026-11-01T07:03:46.033Z",1],"emunppncd0e58v":["2026-10-17","event","emuy3l0ykh7il8","","",1],"emunpqocjcsybn":["2026-09-26","","emuigrrv9kaz7e","","",1],"emunptvlh65acw":["2026-10-26","","emuigi9qz7b4si","","",1],"emuo5hhfhdii6r":["2026-09-30","event","emw59jfwkvwo79","","2026-11-15T07:02:42.923Z",1],"emuo5jytiep49m":["2026-09-30","event","emunopwtb1lvdd","","",1],"emup4kuvo39hrb":["2026-10-01","event","emup5uns3k0jq4","","",1],"emup615z0rxscx":["2026-10-31","event","emuwea5ovgne8k","","",1],"emupks0tqclk1k":["2026-10-02","event","emuql4f4fcc449","","",1],"emupkuckpl5fd1":["2026-10-01","event","emuplhr3mhmnmw","","",1],"emuqkxco1u2qay":["2026-10-03","event","emus1y6r9f9gji","","",1],"emuqvl1fwj7mp2":["2026-10-02","event","emuqvgjpu378jc","","",1],"emus60szmzwa55":["2026-10-03","event","emus68vhc57ds9","","",1],"emus881npi0hzf":["2026-10-10","event","slot-2026-11-14-s2-1200","","",1],"emusgkxw41lh8f":["2026-10-10","event","emuuyc1l9gnpvh","","",1],"emutaoz85gappf":["2026-10-09","event","emv0igay2wazgq","","",1],"emutct58usfti1":["2026-10-10","event","emute7n6bclqe9","","",1],"emutu6q927y0hd":["2026-10-06","event","emutvnbp3sh7jw","","",1],"emuus7u8tdkde6":["2026-10-11","event","emuuviafskdbfr","","",1],"emuutekkpjo41l":["2026-10-09","event","emuwpa39tx91at","","",1],"emuux2lfjwlrgd":["2026-10-29","event","emuuxkp7hvl7l1","","",1],"emuv32h4h0u4es":["2026-10-24","event","emuwd1ebx2x8rk","","",1],"emuvb0ucdlkjay":["2026-11-01","event","emuxmxhjdpooue","","",1],"emuw5r70xpymxu":["2026-10-07","event","emuwc1quvy6row","","",1],"emuw9fd7mrozyo":["2026-10-09","event","slot-2026-11-01-s2-1700","","",1],"emuwin3x0owmzf":["2026-11-15","event","slot-2026-11-15-s3-1430","","2026-11-15T09:08:40.383Z",1],"emuwkcck83mdot":["2026-11-03","event","emuzerjpct0yx1","","",1],"emuwojydcle3oc":["2026-10-06","event","emuwoardtn8iux","","",1],"emuxmmaffdgwpw":["2026-10-10","event","emuxmmyxvz6bk5","","",1],"emuxpj980sd0zk":["2026-10-11","event","emuxoqzvn2yx14","","2026-11-08T05:42:12.527Z",1],"emuz0ak7nc1d67":["2026-11-08","event","emv3bmduus94q0","","",1],"emuz0r4okfld4x":["2026-10-09","event","emv0gxqkkmxger","","",1],"emuz4io5vmdh3d":["2026-10-18","event","emuz4aj075649l","","",1],"emv1zf33p0tv04":["2026-10-11","event","emv1y8wffitxi7","","",1],"emv29k2q9p696f":["2026-10-14","event","emv2fweytmpttp","","",1],"emv3ejyc4elpvq":["2026-10-25","event","emv3en1nip1ljo","","",1],"emv3g0zqq88uno":["2026-10-18","event","emv3fvaqqi7wn6","","",1],"emv3gt69550n3d":["2026-10-11","event","emuxtkxt7mt6ks","","",1],"emv3hwfg3syvii":["2026-11-03","event","emv3m1xyue5gjr","","",1],"emv3q7x5idyta1":["2026-10-16","event","emv68iyjsk5prc","","",1],"emv3siuxxai0om":["2026-10-25","event","emv4tuxgc1clbh","","",1],"emv3w32zjh16dp":["2026-10-26","event","emuxx4vjmy2l90","","",1],"emv4puytmga5fd":["2026-10-30","event","emvuoufqa16bbu","","",1],"emv4tqbud7x86z":["2026-11-07","event","emv4ux4i3i4fw4","","",1],"emv514ta4hmjm2":["2026-11-05","event","emv510ikveegh1","","",1],"emv51cbfumpdwm":["2026-10-12","event","emv510ikveegh1","","",1],"emv691z7yi177c":["2026-10-20","event","slot-2026-11-07-s2-1200","","",1],"emv69mac7ckns3":["2026-10-25","event","emv6r0h3clkv1c","","",1],"emv6bca7cp4wx4":["2026-10-14","event","slot-2026-11-13-s3-1900","","",1],"emv7lkui9ujf3t":["2026-10-27","event","emv83ccbmjs2oy","","",1],"emv7zfr217xoke":["2026-10-14","event","emv7zzoxkgsx5p","","",1],"emv837vc3xcdyz":["2026-10-18","event","slot-2026-11-29-s2-1200","","",1],"emv95psmcjtbex":["2026-10-18","event","emv95qz8m8qojd","","",1],"emv98qtwedmwzn":["2026-10-17","event","slot-2026-11-03-s2-1900","","",1],"emv9e6n7uuyge2":["2026-10-25","event","emv9lcs5dei2y6","","",1],"emv9ee1pwykg5l":["2026-11-08","event","emuxwz3wr1ixa6","","2026-11-08T03:45:00.374Z",1],"emv9hkzmzh2wsb":["2026-10-17","event","emv9jrye9sudqg","","",1],"emv9lpe3xnyklc":["2026-10-28","event","emvks27tw9j5jt","","",1],"emvag5l2ltgesn":["2026-10-23","event","emuxw9zs9msb5k","","2026-11-01T05:45:06.302Z",1],"emvajjjozp9eg9":["2026-10-25","event","emvakn91dpn4dd","","",1],"emvao0xk0rx74h":["2026-12-27","event","emvaz9xrvpzqce","","",1],"emvaub6tnkxpzr":["2026-10-16","event","emvaz9xrvpzqce","","",1],"emvaye651p6hk1":["2026-10-18","event","emvaywpb04qvh2","","",1],"emvc3wkzf6gpn4":["2026-11-25","event","emvxgi2r2sf0ub","","2026-11-01T06:39:29.288Z",1],"emvc8kdbd6rzzh":["2026-10-17","event","slot-2026-11-07-s2-1700","","",1],"emvdgfunetnlu4":["2026-10-18","event","emv7ws4xbbid88","","",1],"emvdo5o24nhmrq":["2026-12-24","event","emwg41p8gps6r5","","2026-11-14T07:59:14.681Z",1],"emveswg720pjw3":["2026-11-14","event","emvg6pt9uzpws8","","",1],"emvf7fed0panw4":["2026-12-27","event","emvgpwws8mjzdt","","",1],"emvfax3lzsdx9m":["2026-11-13","event","emvlycvq8zwnty","","",1],"emvg5z5h75zurm":["2026-10-20","event","slot-2026-11-08-s2-1700","","",1],"emvgd8kqbx738c":["2026-10-24","event","emvgfke2yhge2a","","",1],"emvgjuv534ylgn":["2026-10-20","event","emuxwn1ay5d2up","","",1],"emvhqysu75dykt":["2026-10-25","event","emvjackfcwqg28","","",1],"emvj18ayx1iyju":["2026-10-22","event","emuxvs9fuj6194","","",1],"emvj1v8qdh9890":["2026-10-22","event","emvj1psk5g616b","","",1],"emvji92gh59uv3":["2026-11-14","event","emvxc4fuxre39l","","2026-11-01T04:34:58.269Z",1],"emvjig2oupxylk":["2026-11-11","event","emvkuzhuzthvzx","","",1],"emvko5vtnzpy41":["2026-10-23","event","emv510ikveegh1","","",1],"emvkoxjon7v3ji":["2026-10-24","event","emvkv77gk5xhb8","","",1],"emvkssjx4dvck5":["2026-10-30","event","emvl0jijilr7zj","","",1],"emvlvvyvtvdp26":["2026-12-19","event","emvmb2txznyc4p","","",1],"emvlz6yxmkw8t0":["2026-11-01","event","emvm8drkgf7tfh","","",1],"emvm9uz0jfs4w1":["2026-11-22","event","emvm9vxey1qk2h","","",1],"emvmbhwqcopi8b":["2026-10-26","event","emuxx4vjmy2l90","","2026-11-01T04:39:51.714Z",1],"emvnd6yki3aib9":["2026-11-07","event","emvnf1scictu04","","",1],"emvov8p4qism6o":["2026-11-07","event","emvp0hyioxj6eb","","",1],"emvovby6xbktda":["2026-11-15","event","emvq61lyykstyd","","2026-11-15T09:31:12.199Z",1],"emvp32osndsvpd":["2026-11-15","event","emvrt2ymeueek2","","2026-11-15T09:38:43.216Z",1],"emvp3k44yolrue":["2026-10-26","event","slot-2026-11-08-s2-1200","","",1],"emvq6l8y4sl3ew":["2026-11-06","event","emw4ff3gavi18g","","2026-10-27T04:54:27.000Z",1],"emvq79g653vqf0":["2026-12-01","event","emvq81tftwabu7","","2026-11-04T11:03:05.522Z",1],"emvqjly1m9hcl3":["2026-10-27","event","emvmb2txznyc4p","","2026-10-27T10:30:26.938Z",1],"emvrpdi5trmkmv":["2026-10-29","event","emvt82mupsw7ed","","2026-10-30T07:03:55.945Z",1],"emvrtx4d5xs9mx":["2026-10-28","event","emuxz6fp2jwr89","","2026-10-28T09:56:41.870Z",1],"emvru2it0k91pk":["2026-10-28","event","emvruc0wl4u5u8","","2026-10-28T09:58:03.208Z",1],"emvrurp74ma61o":["2026-11-27","event","emwfw2ycj7dgh7","","2026-11-14T04:16:37.943Z",1],"emvrwexevkfq88":["2026-10-28","event","emvrxh6e5lsuh5","","2026-10-28T09:52:26.202Z",1],"emvs2rdxmdwza8":["2026-11-06","event","emvt921xjmkgzz","","2026-10-28T12:29:24.782Z",1],"emvs3zrbtpxrbl":["2026-11-08","event","emvthnqy6blkg0","","",1],"emvt5aszl9ognv":["2026-11-07","event","emvtacb56ouqhm","","",1],"emvt5ixp8nbolw":["2026-11-13","event","slot-2026-11-13-s2-1900","","2026-11-02T08:11:35.190Z",1],"emvt6fu1308wfe":["2026-10-29","event","emvtacb56ouqhm","","2026-11-07T09:57:53.940Z",1],"emvtci8rxn8lso":["2026-10-29","event","emvtc5ovqhd49m","","2026-10-29T09:34:27.313Z",1],"emvtcrpwuhjnmd":["2026-10-31","event","emvtcnr2xalcy0","","",1],"emvtd8eo8niln3":["2026-10-31","event","emvvyrn8jmn78k","","2026-10-29T09:54:21.042Z",1],"emvtgfi0i1g3gp":["2026-11-27","event","emwyuoqnsom2zt","","2026-11-27T10:51:12.703Z",1],"emvun23l4mj4h9":["2026-12-05","event","emw4vccz5lea4x","","2026-11-06T11:11:27.289Z",1],"emvut2dzkuhigj":["2026-11-04","event","emw1o7ax7xz7hr","","2026-11-04T06:44:10.519Z",1],"emvux0yw2dfnl0":["2026-11-15","event","slot-2026-11-15-s2-1700","","2026-11-02T10:52:59.615Z",1],"emvw32v3pyjbxe":["2026-10-31","event","slot-2026-11-18-s2-1900","","2026-10-31T07:33:38.720Z",1],"emvxazwqd6f4gj":["2026-11-03","event","emvxmcgt23e9rs","","2026-11-01T09:21:33.233Z",1],"emvxexs709kio2":["2026-11-07","event","emvz8k944akapq","","2026-11-07T09:54:28.445Z",1],"emvxh0ndlcwhnq":["2026-11-06","event","slot-2026-11-06-s4-1700","","2026-11-03T05:17:19.330Z",1],"emvxj3aahuitvw":["2026-11-14","event","emw7mm0aairwv3","","2026-11-10T11:27:38.372Z",1],"emvxjfovq2ycwv":["2026-11-04","event","emvxjbsxtbex20","","",1],"emvxjfyr54qe5a":["2026-11-04","event","emvxjbsxtbex20","","",1],"emvxltvjttphwn":["2026-11-08","event","emvxlqs02o31ro","","",1],"emvyrnkk74a7h2":["2026-11-02","event","slot-2026-11-11-s4-1700","","2026-11-02T04:37:22.654Z",1],"emvysg34osaqpd":["2026-11-06","event","slot-2026-12-28-s2-1930","","2026-11-10T09:16:53.049Z",1],"emvyv7x22wzrff":["2026-12-18","event","slot-2026-12-18-s3-1930","","2026-11-14T09:49:38.347Z",1],"emvz03mey5hqtm":["2026-11-03","event","emvyzwpa3h3ffm","","",1],"emvz5pff9rz9d8":["2026-11-21","event","emvz5l58yhvec6","","",1],"emvz6xjiv092j2":["2026-11-29","event","emw4w34x837qtu","","2026-11-06T11:31:00.587Z",1],"emw07pnl8iko7n":["2026-11-03","event","emv7wtsx2le4nm","","",1],"emw0aecgfnp2e7":["2026-11-04","event","emw0c11kc2tf59","","2026-11-03T06:56:51.910Z",1],"emw0e07dca9iwi":["2026-11-04","event","emw1xg1evniuv2","","2026-11-07T09:19:00.472Z",1],"emw0ewlzop2sq5":["2026-11-19","event","emwnjn93hb7bsp","","2026-11-19T12:50:01.101Z",1],"emw0g8fv4glji4":["2026-11-14","event","emw0ikngb7o5id","","2026-11-03T10:00:36.961Z",1],"emw0gpn83r42bn":["2026-11-07","event","emw63sp04ilwbv","","2026-11-06T08:29:12.474Z",1],"emw1wze50ds9a1":["2026-11-12","event","slot-2026-11-07-s3-1430","","2026-11-12T07:55:10.690Z",1],"emw37stvc1t0lh":["2026-11-05","event","slot-2026-11-14-s1-1200","","2026-11-06T07:00:58.507Z",1],"emw38hr4ovbqr3":["2026-11-22","event","slot-2026-11-22-s3-1900","","2026-11-06T06:07:00.321Z",1],"emw38joghgaqx1":["2026-11-28","event","slot-2026-11-28-s3-1700","","2026-11-14T11:23:26.920Z",1],"emw38qg1590oa0":["2026-11-22","event","slot-2026-11-22-s3-1430","","2026-11-06T07:28:39.376Z",1],"emw3dzqzocpq1j":["2026-11-22","event","slot-2026-12-26-s3-1800","","2026-11-22T06:48:14.938Z",1],"emw3f9sa7vrg6w":["2026-11-14","event","emw4z4crknsgqe","","2026-11-06T12:55:19.709Z",1],"emw3fvqhsmvfse":["2026-12-05","event","emw4llmfvsr3fn","","2026-11-06T06:36:21.736Z",1],"emw4nxnamay5j4":["2026-11-11","event","slot-2026-11-11-s1-1900","","2026-11-07T06:18:23.844Z",1],"emw5xeme49fopu":["2026-11-16","event","emwkfnoxerlveh","","2026-11-18T14:24:28.401Z",1],"emw64ayyrxi529":["2026-12-20","event","emwg95yi2bt2ot","","2026-11-14T10:22:47.318Z",1],"emw664a9n9wgu9":["2026-11-15","event","emw6ay90o4futp","","2026-11-07T11:14:17.935Z",1],"emw68c8fo13nbx":["2026-11-15","event","slot-2026-11-15-s3-1900","","2026-11-08T05:10:01.017Z",1],"emw69yvczmkhu6":["2026-12-13","event","emwbm0qc1pf1oy","","2026-11-11T04:24:55.625Z",1],"emw6dd1zfvrphc":["2026-11-13","event","slot-2026-12-18-s4-1900","","2026-11-14T10:30:03.475Z",1],"emw8usnxfvil5q":["2026-09-19","event","emw8ul60grhpfv","","2026-11-09T06:02:51.534Z",1],"emw99og3lin5d8":["2026-12-19","event","slot-2026-12-19-s2-1930","","2026-11-14T10:10:26.174Z",1],"emw9aiu88s5zr9":["2026-11-18","event","emwlsb852psyhn","","2026-11-18T07:20:10.928Z",1],"emwa82k7ouz47j":["2026-11-11","event","slot-2026-11-18-s1-1500","","2026-11-15T10:19:44.258Z",1],"emwabalb1q0ozh":["2026-11-18","event","emwm86x3r93b5o","","2026-11-18T14:40:28.788Z",1],"emwacssbhn6k9y":["2026-12-01","event","emx4f5l083ww63","","2026-12-01T08:23:49.409Z",1],"emwadht0mpggnc":["2026-11-28","event","emwbqg39dse57g","","2026-11-11T06:26:23.458Z",1],"emwafneum31cgi":["2026-12-12","event","emwg9xmbm6oyp5","","2026-11-14T10:45:07.493Z",1],"emwahcd9fd0e30":["2026-12-13","event","slot-2026-12-13-s1-1400","","2026-11-10T09:54:33.519Z",1],"emwajgknp9ygwr":["2026-11-17","event","slot-2026-11-17-s1-1500","","2026-11-10T11:33:27.777Z",1],"emwblw2r8v7k96":["2026-11-26","event","slot-2026-11-26-s2-1900","","2026-11-11T11:50:46.092Z",1],"emwbno74c2bnu5":["2026-11-12","event","slot-2026-12-12-s1-1700","","2026-11-15T09:45:49.553Z",1],"emwbs0gbw9won0":["2026-11-11","event","emw7m7v3a6tmnu","","",1],"emwbva8k8u51xw":["2026-11-21","event","emwes757ye2ujl","","2026-11-13T09:48:18.293Z",1],"emwd1wdt1ik1yn":["2026-11-24","event","slot-2026-11-24-s1-1900","","2026-11-15T06:03:39.172Z",1],"emwd3ai029d6x4":["2026-11-16","event","emwjckyvyy4jgo","","2026-11-16T14:22:31.879Z",1],"emwdayxg9b2kdg":["2026-12-06","event","emwdag135t4fth","","2026-11-12T08:46:37.466Z",1],"emwdhxs6u2nvrb":["2026-12-06","event","emwehyvgqbxfwk","","2026-11-13T04:51:17.773Z",1],"emweiq3bz5ykxs":["2026-12-11","event","slot-2026-12-11-s4-1600","","2026-11-14T09:17:50.197Z",1],"emwej75rx6ajjq":["2026-11-23","event","emwox52d488dco","","2026-11-23T10:33:01.417Z",1],"emwfxmjgmihvxt":["2026-11-22","event","emw7mr50rotzn1","","2026-11-14T05:14:35.234Z",1],"emwg10ly34zmia":["2026-11-17","event","slot-2026-11-17-s1-1900","","2026-11-14T08:30:24.284Z",1],"emwg7om9xsypds":["2026-11-16","event","slot-2026-11-20-s2-1900","","2026-11-16T07:03:19.551Z",1],"emwhbpzgp2rxed":["2026-11-15","event","emwhe4cbk9zakz","","2026-11-15T05:29:16.276Z",1],"emwhdmj94rcl6o":["2026-11-23","event","slot-2026-12-18-s2-1600","","2026-11-23T04:19:16.558Z",1],"emwhgiyhwdbypx":["2026-11-15","event","emwhifbdqurdma","","2026-11-15T07:27:08.424Z",1],"emwhjlqik5ydao":["2026-11-16","event","emw4llmfvsr3fn","","2026-11-16T06:35:21.646Z",1],"emwirbhrj9wu07":["2026-11-17","event","slot-2026-12-04-s2-1930","","2026-11-17T05:51:45.538Z",1],"emwisfh6pb7tg2":["2026-11-17","event","emwk9d6dkcvf4a","","2026-11-17T05:40:00.595Z",1],"emwit5wvmv80uw":["2026-11-19","event","slot-2026-12-05-s2-2000","","2026-11-19T09:37:28.632Z",1],"emwitbeztepcv1":["2026-11-16","event","slot-2026-12-04-s3-1830","","2026-11-16T08:15:06.443Z",1],"emwiy49b6ey2q1":["2026-11-16","event","emw7mr50rotzn1","","2026-11-16T07:47:44.031Z",1],"emwj3vwg6bah1e":["2026-11-17","event","slot-2026-11-19-s3-1900","","2026-11-17T05:45:04.274Z",1],"emwj8zys8ylo90":["2026-11-17","event","emvxgi2r2sf0ub","","2026-11-17T04:24:40.283Z",1],"emwk62evxa8dk8":["2026-11-18","event","emwltxzi1f2udf","","2026-11-18T08:04:40.525Z",1],"emwkgsszfqt125":["2026-11-23","event","emwt0crekofkwf","","2026-11-23T10:10:08.689Z",1],"emwlmnpf864yxs":["2026-11-18","event","emwlpg5dxkn2is","","2026-11-18T05:56:24.913Z",1],"emwloum652tlm6":["2026-11-27","event","emwyqoyh5l0xpo","","2026-11-27T08:52:04.558Z",1],"emwlua6nhmbhib":["2026-11-20","event","slot-2026-11-26-s3-1430","","2026-11-20T05:18:51.638Z",1],"emwm788t00hz12":["2026-11-18","event","slot-2026-11-29-s1-1200","","",1],"emwm8x4lkat89w":["2026-11-18","event","emwm8utqq96j2p","","2026-11-18T15:04:11.517Z",1],"emwn674u50yjui":["2026-11-21","event","slot-2026-12-13-s4-1400","","2026-11-21T10:02:07.732Z",1],"emwnam9l85vdff":["2026-11-19","event","emwnagpkwjwnlu","","",1],"emwohgaeulda17":["2026-11-21","event","slot-2026-11-23-s4-1900","","2026-11-21T09:39:09.616Z",1],"emwolr93er8zwj":["2026-11-21","event","slot-2026-12-20-s2-1900","","2026-11-21T09:14:32.647Z",1],"emwonvvygmqkgk":["2026-11-20","event","emwm8utqq96j2p","","2026-11-20T07:34:18.389Z",1],"emwrko59xxekpu":["2026-11-22","event","slot-2026-12-19-s1-1600","","2026-11-22T08:48:32.981Z",1],"emwrp7925gn8zj":["2026-11-24","event","emwsw4wvgkbgt3","","2026-11-24T05:43:24.591Z",1],"emwrpb4yxol3zm":["2026-11-22","event","emwrq0o8jbrjjb","","2026-11-22T10:57:39.576Z",1],"emwrrpz6gdq80c":["2026-11-22","event","slot-2026-12-05-s2-1700","","2026-11-22T12:40:02.197Z",1],"emwt0456cbaefa":["2026-11-26","event","emwvqxqw6kdpxv","","2026-11-26T08:15:22.319Z",1],"emwt5n5wv3pxrz":["2026-11-23","event","emwt8wy1l3hxbg","","2026-11-23T12:48:06.821Z",1],"emwuff0hjlu2gr":["2026-11-26","event","emwxon1nobl9hy","","2026-11-26T15:04:58.538Z",1],"emwvsys2avtbbj":["2026-11-26","event","emwvur8ilpv82g","","2026-11-26T10:19:14.369Z",1],"emwx1fpcpq7jd6":["2026-11-30","event","emx2revfxcqayp","","2026-11-30T05:12:53.292Z",1],"emwx2uo886q3p1":["2026-11-28","event","slot-2026-12-10-s2-1600","","2026-11-28T08:56:40.657Z",1],"emwx7boivmttcp":["2026-11-26","event","emwxf6jysrtxia","","2026-11-26T10:42:22.208Z",1],"emwyp9nx8uuuzw":["2026-12-01","event","slot-2026-12-11-s3-1930","","2026-12-01T04:59:43.462Z",1],"emwzwn6q5pbbdo":["2026-11-28","event","slot-2026-12-11-s2-1930","","2026-11-28T12:33:32.425Z",1],"emx009q8ttpzt7":["2026-11-28","event","slot-2026-11-29-s3-1900","","2026-11-28T06:15:38.943Z",1],"emx083ocqevq35":["2026-11-28","event","slot-2026-12-03-s1-1600","","2026-11-28T10:03:24.518Z",1],"emx1flbx7em5q0":["2026-12-03","event","emx4bnaiwz88n6","","2026-12-03T07:00:17.591Z",1],"emx1kkhihtk8ie":["2026-11-30","event","emx2uhoijhxop6","","2026-11-30T05:51:47.118Z",1],"emx1l5fppf2bgz":["2026-11-30","event","emx30uxefl0uan","","2026-11-30T08:48:27.428Z",1],"emx47ri8f8hb1o":["2026-12-03","event","emx72mc3n4uyfo","","2026-12-03T09:54:11.465Z",1],"emx4avmun143nv":["2026-12-02","event","slot-2026-12-06-s4-1700","","2026-12-02T04:04:57.562Z",1],"emx4dwvxdzh39u":["2026-12-01","event","slot-2026-12-02-s2-1600","","2026-12-01T08:38:09.140Z",1],"emx4fplgnfirfa":["2026-12-02","event","slot-2026-12-19-s4-1400","","2026-12-02T05:35:41.805Z",1],"emx4ioogchazke":["2026-12-02","event","slot-2026-12-26-s4-1700","","2026-12-02T08:25:14.768Z",1],"emx4l2fpaj9l3n":["2026-12-02","event","slot-2026-12-19-s4-1600","","2026-12-02T07:55:24.367Z",1],"emx5z7ub6ynuah":["2026-12-03","event","emx7efkfs6ik6d","","2026-12-03T10:18:20.334Z",1],"emx7auixf8xp3p":["2026-12-03","","","","2026-12-03T08:35:10.803Z",1]};
-  async function leadsRestore20261203Once(){
-    if(state.currentRole !== 'owner') return;
-    if(state._leadsLoaded !== true || state._eventsLoaded !== true || !(state.leads||[]).length) return;
-    const KEY = 'lead-restore-20261203-v1';
-    try{ const r = await window.storage.get(KEY, true); if(r && r.value) return; }catch(e){ return; }
-    const NOTE = 'Мероприятие продажи удалено — уточнить у клиента.';
-    const evIds = new Set((state.events||[]).map(e=> e.id));
-    const restored = []; const skipped = [];
-    state.leads = state.leads.map(l=>{
-      const p = LEAD_RESTORE_20261203[l.id]; if(!p) return l;
-      const stillBroken = !l.sold && l.status === 'kp' && String(l.comment||'').includes(NOTE);
-      if(!stillBroken){ skipped.push(l.id); return l; }
-      const [saleDate, saleKind, eventId, orderId, statusAt] = p;
-      const comment = String(l.comment||'').split('\n' + NOTE).join('').split(NOTE).join('').trim();
-      restored.push(l.id);
-      return { ...l, status:'sold', sold:true, saleDate, saleKind, eventId: (eventId && evIds.has(eventId)) ? eventId : '', orderId, statusAt: statusAt || l.statusAt, comment };
-    });
-    if(!restored.length){ try{ await window.storage.set(KEY, JSON.stringify({ at: new Date().toISOString(), restored: 0, skipped: skipped.length }), true); }catch(e){} return; }
-    await saveLeads();
-    // проверяем, что на сервере действительно записалось; только тогда ставим отметку «сделано»
-    let okCount = 0;
-    try{ const r = await window.storage.get('leads', true); const arr = r ? JSON.parse(r.value) : []; const set = new Set(restored);
-      okCount = arr.filter(l=> set.has(l.id) && l.sold).length; }catch(e){}
-    if(okCount >= Math.floor(restored.length * 0.95)){
-      try{ await window.storage.set(KEY, JSON.stringify({ at: new Date().toISOString(), restored: okCount, skipped: skipped.length }), true); }catch(e){}
-      try{ recordAction('Продажи восстановлены после сбоя 03.12', `возвращено в «Продажи»: ${okCount}, уже обработаны вручную: ${skipped.length}`, { cat:'task' }); }catch(e){}
-      try{ showGapWarningBanner(`✅ Восстановлено продаж после сбоя 03.12: ${okCount}. Уже обработанные вручную заявки (${skipped.length}) не тронуты.`); }catch(e){}
-    } else {
-      console.warn('lead restore not confirmed on server', okCount, restored.length);
-    }
-    render();
-  }
   async function leadTasksHealthSweep(){
     if(!['owner','admin','manager','assistant'].includes(state.currentRole)) return;
-    // ЗАЩИТА: автопроверка меняет заявки и задачи — запускаем её, только если ВСЕ нужные разделы
-    // реально пришли с сервера. Иначе пропускаем (без отметки «сделано сегодня» — повторится при следующем открытии).
-    if(state._eventsLoaded !== true || state._leadsLoaded !== true || state._leadTasksLoaded !== true || !(state.events||[]).length || !(state.leads||[]).length){
-      console.warn('lead tasks sweep skipped: data not fully loaded', { ev: state._eventsLoaded, leads: state._leadsLoaded, tasks: state._leadTasksLoaded });
-      return;
-    }
     const today = todayStr();
     try{ const r = await window.storage.get('lead-tasks-sweep', true); if(r && r.value === today) return; }catch(e){}
     if(!Array.isArray(state.leadTasks)) state.leadTasks = [];
@@ -16739,22 +17043,10 @@
       const k = t.leadId + '|' + t.title; if(seen.has(k)){ t.done = true; t.doneAt = now; t.autoClosed = true; res.dups++; } else seen.set(k, t);
     });
     // заявки: «продано» без отметки / продажа через мероприятие, которого больше нет
-    { let lch = false; const evIds = new Set((state.events||[]).map(e=> e.id));
-      // ЗАЩИТА (сбой 03.12.2026): если на устройстве мероприятия не загрузились или загрузились не все,
-      // любая проданная заявка выглядит «без мероприятия» — и раньше откатывались сразу сотни продаж.
-      // Теперь: проверяем только при успешной загрузке, и если «пропавших» больше 3 — ничего не трогаем.
-      const ORPHAN_LIMIT = 3;
-      const eventsOk = state._eventsLoaded === true && evIds.size > 0;
-      const orphans = eventsOk ? state.leads.filter(l=> l.sold && (l.saleKind || 'event') === 'event' && l.eventId && !evIds.has(l.eventId)) : [];
-      const orphanOk = orphans.length > 0 && orphans.length <= ORPHAN_LIMIT;
-      if(orphans.length > ORPHAN_LIMIT){
-        try{ recordAction('Проверка заявок пропущена', `не найдено мероприятий у ${orphans.length} проданных заявок — похоже на неполную загрузку, заявки не изменены`, { cat:'task', silent:true }); }catch(e){}
-        console.warn('lead orphan check skipped:', orphans.length);
-      }
-      const orphanIds = new Set(orphanOk ? orphans.map(l=> l.id) : []);
+    { let lch = false; const evIds = new Set(state.events.map(e=> e.id));
       state.leads.forEach((l, i)=>{
         if(l.status === 'sold' && !l.sold){ state.leads[i] = l.eventId || l.orderId ? { ...l, sold:true, saleDate: l.saleDate || leadSoldMoment(l).day || (l.statusAt ? isoLocalDate(l.statusAt) : todayStr()) } : { ...l, status:'kp' }; lch = true; res.fixed = (res.fixed||0) + 1; }
-        else if(orphanIds.has(l.id)){ state.leads[i] = { ...l, sold:false, status:'kp', lostEventId: l.eventId, cancelledSaleDate: l.saleDate || '', eventId:'', saleDate:'', saleKind:'', statusAt: now, comment: (l.comment ? l.comment + '\n' : '') + 'Мероприятие продажи удалено — уточнить у клиента.' }; lch = true; res.fixed = (res.fixed||0) + 1; }
+        else if(l.sold && (l.saleKind || 'event') === 'event' && l.eventId && !evIds.has(l.eventId)){ state.leads[i] = { ...l, sold:false, status:'kp', eventId:'', saleDate:'', saleKind:'', statusAt: now, comment: (l.comment ? l.comment + '\n' : '') + 'Мероприятие продажи удалено — уточнить у клиента.' }; lch = true; res.fixed = (res.fixed||0) + 1; }
       });
       if(lch) await saveLeads(); }
     const from = loadAddDays(today, -60);
@@ -17590,7 +17882,7 @@
   function dyBonusData(D){
     const ym = (D || todayStr()).slice(0,7);
     if(typeof MANAGER_MOTIVATION_V2_FROM === 'undefined' || ym < MANAGER_MOTIVATION_V2_FROM) return null;
-    const c = computeManagerSalaryV2(ym);
+    const c = ym >= MANAGER_MOTIVATION_V3_FROM ? computeManagerSalaryV3(ym) : computeManagerSalaryV2(ym);
     const today = todayStr(); const [Y, M] = ym.split('-').map(Number); const dim = new Date(Y, M, 0).getDate();
     const daysLeft = today.slice(0,7) === ym ? dim - Number(today.slice(8,10)) + 1 : (ym > today.slice(0,7) ? dim : 0);
     const revNext = c.nextRev ? { bonus: c.nextRev.bonus, need: c.nextRev.need, from: (c.revenueTiers.slice().reverse().find(t=> t.bonus === c.nextRev.bonus)||{}).from } : null;
@@ -17620,7 +17912,7 @@
         <div class="dyb-i"><div class="dyb-t">💰 Выручка месяца: <b>${formatMoney(c.revenue)}</b> из ${formatMoney(c.revenuePlan)} · <b>${pctTxt(c.revenuePct)}</b> плана</div>${bar(c.revenuePct, c.revenueTiers)}<div class="dyb-n">${revLine}</div></div>
         <div class="dyb-i"><div class="dyb-t">🔁 Конверсия: <b>${pctTxt(c.conv)}</b> (${c.soldCount} из ${c.leadsCount}) при плане ${c.convPlan}% · <b>${pctTxt(c.convPct)}</b> плана</div>${bar(c.convPct, c.convTiers)}<div class="dyb-n">${convLine}</div></div>
       </div>
-      <div class="dyb-f">Выручка — мероприятия этого месяца (проведённые и забронированные), сертификаты и изделия; брони на следующие месяцы пойдут в их план. Конверсия — заявки, пришедшие в этом месяце, которые стали продажей. Отметки на шкале — пороги бонуса.</div>
+      <div class="dyb-f">${c.scheme === 'v3' ? `План отдела ${formatMoney(c.revenuePlan)}: выручка — деньги, пришедшие в этом месяце за мероприятия этого месяца, + сертификаты, изделия и заказы месяца. Сверх плана — 5% в общий фонд (сейчас ${formatMoney(c.fund)}). Конверсия — общая по отделу: 54% → +4 000, 60% → +10 000, выше 70% → ещё +3 000; фиксируется ${escapeHtml(c.convCut.slice(8,10) + '.' + c.convCut.slice(5,7))}.</div>` : ''}<div class="dyb-f" style="${c.scheme === 'v3' ? 'display:none;' : ''}">Выручка — мероприятия этого месяца (проведённые и забронированные), сертификаты и изделия; брони на следующие месяцы пойдут в их план. Конверсия — заявки, пришедшие в этом месяце, которые стали продажей. Отметки на шкале — пороги бонуса.</div>
     </div>`;
   }
   // ===== «День» → сравнение с прошлым годом =====
@@ -19302,8 +19594,11 @@
   }
 
   function renderItemSalesView(){
-    const { navHtml, period } = buildPeriodNav('itemSalesCursor', 'itemSalesMode', 'itemsales-nav');
-    const itemsAll = state.itemSales.filter(x=>period.inPeriod(x.date));
+    const { navHtml: navHtml0, period } = buildPeriodNav('itemSalesCursor', 'itemSalesMode', 'itemsales-nav');
+    // 🔎 поиск по всем продажам изделий за всё время
+    const isQ = refNorm(state.isQ || '').trim();
+    const navHtml = allTimeSearchBar('is-q', 'isQ', '🔎 Поиск по всем продажам изделий: мастер, комментарий, сумма, кто продал, дата…') + (isQ ? `<div style="font-size:12px;color:var(--ink-soft);font-family:var(--font-mono);margin:4px 0 8px;">🔎 За всё время · найдено: ${state.itemSales.filter(x=> atsMatch(isQ, [atsDateHay(x.date), x.masterName, x.comment, x.source, x.soldBy, x.revenue, x.revenue ? formatMoney(x.revenue) : ''].filter(Boolean).join(' | '))).length}</div>` : navHtml0);
+    const itemsAll = state.itemSales.filter(x=> isQ ? atsMatch(isQ, [atsDateHay(x.date), x.masterName, x.comment, x.source, x.soldBy, x.revenue, x.revenue ? formatMoney(x.revenue) : ''].filter(Boolean).join(' | ')) : period.inPeriod(x.date));
     const items = [...itemsAll].sort((a,b)=> (b.date||'').localeCompare(a.date||''));
     const totalRevenue = itemsAll.reduce((s,x)=> s + ((x.revenue!==undefined&&x.revenue!==null&&!isNaN(x.revenue))?Number(x.revenue):0), 0);
     const _rv = x=> (x.revenue!==undefined&&x.revenue!==null&&!isNaN(x.revenue))?Number(x.revenue):0;
@@ -19357,7 +19652,7 @@
               <div class="cell">${escapeHtml(x.masterName||'')}</div>
               <div class="amount">${x.revenue!==undefined&&x.revenue!==null ? formatMoney(x.revenue) : ''}</div>
               <div class="cell" style="color:var(--ink-soft);font-size:12px;">${x.revenue?`мастер: ${formatMoney(Math.round(x.revenue*itemMasterPct(x.date)/100))}`:''}${x.source?` · ${escapeHtml(x.source)}`:''}${x.certAmount?` · 🎟 сертификатом ${formatMoney(x.certAmount)}`:''}</div>
-              <div class="reason">${escapeHtml(x.comment||'')}</div>
+              <div class="reason">${escapeHtml(x.comment||'')}${x.soldBy ? '<div class="who-line">продал(а): ' + escapeHtml(x.soldBy) + (x.soldAt ? ' · ' + escapeHtml(whoWhenTs(x.soldAt)) : '') + '</div>' : ''}</div>
             </div>
           `, x=>x.revenue, false)}
       `}
@@ -19365,8 +19660,12 @@
   }
 
   function renderOrdersView(){
-    const { navHtml, period } = buildPeriodNav('ordersCursor', 'ordersMode', 'orders-nav');
-    const ordersAll = state.orders.filter(x=>period.inPeriod(x.date));
+    const { navHtml: navHtml0, period } = buildPeriodNav('ordersCursor', 'ordersMode', 'orders-nav');
+    // 🔎 поиск по всем заказам за всё время
+    const orQ = refNorm(state.orQ || '').trim();
+    const orHay = (x)=> [atsDateHay(x.date), x.masterName, x.comment, x.clientName, x.contact, x.phone, x.revenue, x.revenue ? formatMoney(x.revenue) : '', (()=>{ try{ return orderMasterEntries(x).map(m=> m.name || m.master || '').join(' '); }catch(e){ return ''; } })()].filter(Boolean).join(' | ');
+    const navHtml = allTimeSearchBar('or-q', 'orQ', '🔎 Поиск по всем заказам: клиент, мастер, комментарий, сумма, дата…') + (orQ ? `<div style="font-size:12px;color:var(--ink-soft);font-family:var(--font-mono);margin:4px 0 8px;">🔎 За всё время · найдено: ${state.orders.filter(x=> atsMatch(orQ, orHay(x))).length}</div>` : navHtml0);
+    const ordersAll = state.orders.filter(x=> orQ ? atsMatch(orQ, orHay(x)) : period.inPeriod(x.date));
     const items = [...ordersAll].sort((a,b)=> (b.date||'').localeCompare(a.date||''));
     const totalRevenue = ordersAll.reduce((s,x)=> s + ((x.revenue!==undefined&&x.revenue!==null&&!isNaN(x.revenue))?Number(x.revenue):0), 0);
     const totalMasterShare = ordersAll.reduce((s,x)=> s + orderTotalMasterShare(x), 0);
@@ -20072,6 +20371,7 @@
         <div class="summary-card"><div class="num" style="font-size:18px;">− ${formatMoney(dedSum)}</div><div class="label">ПРОЦЕНТЫ УВОЛЕННОЙ ЗА ПРОДАЖИ ДО ${escapeHtml(state.dc.from.split('-').reverse().join('.'))} (${dedRows.length} ШТ.)</div></div>
         <div class="summary-card"><div class="num" style="font-size:22px;">${formatMoney(calc.total - dedSum)}</div><div class="label">НОВОМУ МЕНЕДЖЕРУ ЗА МЕСЯЦ ПОСЛЕ ВЫЧЕТА</div></div>
       </div>` : '';
+    if(calc.scheme === 'v3') return renderManagerSalaryV3Html(calc, label, isOwnerSal, mySalTotal, mySalEdited, ym);
     if(calc.scheme === 'v2') return renderManagerSalaryV2Html(calc, label, isOwnerSal, mySalTotal, mySalEdited);
     return `
       <div class="cal-nav">
@@ -20125,6 +20425,68 @@
     `;
   }
 
+
+  function renderManagerSalaryV3Html(c, label, isOwnerSal, mySalTotal, mySalEdited, ym){
+    const C = c.cfg; const pctTxt = p=> (Math.floor(p*10)/10).toString().replace('.',',') + '%';
+    const canEdit = ['owner','assistant'].includes(state.currentRole);
+    const me = (state.loggedInManagerName||'').trim();
+    const myPm = !isOwnerSal ? (c.perManager.find(x=> mgrNorm(managerCanon(x.name)) === mgrNorm(managerCanon(me))) || null) : null;
+    const cell = (on, top, sub, color)=> `<div style="border-radius:10px;padding:8px;text-align:center;background:${on ? color : '#fff'};color:${on && color === '#75804F' ? '#fff' : '#171512'};border:${on ? '2px solid #171512' : '1px solid #D9D0BC'};${on ? '' : 'opacity:.75;'}"><div style="font-size:11px;">${top}</div><div style="font-weight:800;font-family:var(--font-mono);">${sub}</div></div>`;
+    const R = c.revenue, P = C.plan;
+    const planCells = [ [R >= P, '100% и выше', formatMoney(C.planTiers[0].bonus), '#75804F'], [R >= P*0.9 && R < P, '90–99%', formatMoney(C.planTiers[1].bonus), '#E8B84B'], [R >= P*0.6 && R < P*0.9, '60–89%', formatMoney(C.planTiers[2].bonus), '#F2D48A'], [R < P*0.6, 'меньше 60%', '0 ₽', '#E9D6CF'] ];
+    const cf = Math.floor(c.conv*10)/10;
+    const convCells = [ [c.conv > C.convExtraAbove, 'выше 70%', formatMoney(C.convTiers[0].bonus + C.convExtra), '#75804F'], [cf >= 60 && c.conv <= C.convExtraAbove, '60–70%', formatMoney(C.convTiers[0].bonus), '#75804F'], [cf >= 54 && cf < 60, '54–59%', formatMoney(C.convTiers[1].bonus), '#E8B84B'], [cf < 54, 'ниже 54%', '0 ₽', '#E9D6CF'] ];
+    const bar = (pct, marks)=> `<div style="position:relative;height:10px;background:#E5DFD0;border-radius:5px;overflow:hidden;margin:6px 0 2px;"><div style="position:absolute;left:0;top:0;bottom:0;width:${Math.min(100,pct)}%;background:${pct>=100?'#75804F':(pct>=60?'#E8B84B':'#C4553A')};"></div>${marks.map(m=> `<div style="position:absolute;left:${m}%;top:0;bottom:0;width:2px;background:#171512;opacity:.35;"></div>`).join('')}</div>`;
+    const rb = c.revenueBreak;
+    const rows = c.perManager.map(x=> `<tr>
+        <td style="padding:6px 8px;font-weight:600;">${escapeHtml(x.name)}</td>
+        <td style="padding:6px 8px;text-align:right;">${formatMoney(c.base)}</td>
+        <td style="padding:6px 8px;text-align:right;">${formatMoney(x.planBonus)}${x.penalty ? `<div style="font-size:11px;color:var(--status-red);">− ${formatMoney(x.penalty)} (нарушений: ${x.violations})</div>` : ''}</td>
+        <td style="padding:6px 8px;text-align:right;">${formatMoney(x.fundShare)}<div style="font-size:11px;color:var(--ink-soft);">смен: ${x.shifts}</div></td>
+        <td style="padding:6px 8px;text-align:right;">${formatMoney(x.convBonus)}</td>
+        <td style="padding:6px 8px;text-align:center;">${canEdit ? `<input type="number" min="0" step="1" class="mv3-viol" data-name="${escapeHtml(x.name)}" value="${x.violations || ''}" placeholder="0" style="width:60px;">` : (x.violations || '—')}</td>
+        <td style="padding:6px 8px;text-align:right;font-weight:800;font-family:var(--font-mono);">${formatMoney(x.total)}</td></tr>`).join('');
+    const total = isOwnerSal ? null : mySalTotal;
+    return `
+      <div class="cal-nav">
+        <div class="month-label" style="text-transform:capitalize;">${escapeHtml(label)}</div>
+        <div class="cal-nav-btns">
+          <button class="today-btn" id="ms-sal-today">текущий месяц</button>
+          <button class="nav-btn" id="ms-sal-prev">‹</button>
+          <button class="nav-btn" id="ms-sal-next">›</button>
+        </div>
+      </div>
+      <div style="font-size:11.5px;color:var(--ink-soft);font-family:var(--font-mono);margin-bottom:12px;">Мотивация с декабря 2026: оклад ${formatMoney(C.base)} + бонус за общий план отдела + 5% от перевыполнения (общий фонд, делится по сменам) + бонус за общую конверсию отдела. Цель: при выполнении плана и конверсии 60% — ${formatMoney(C.base + C.planTiers[0].bonus + C.convTiers[0].bonus)} каждому.</div>
+      <div class="analytics-summary" style="margin-bottom:16px;">
+        ${isOwnerSal ? c.perManager.map(x=> `<div class="summary-card"><div class="num" style="font-size:22px;">${formatMoney(x.total)}</div><div class="label">${escapeHtml(x.name.toUpperCase())}</div></div>`).join('')
+          : `<div class="summary-card"><div class="num" style="font-size:24px;">${formatMoney(total)}</div><div class="label">${mySalEdited ? 'МОЯ ЗП (ВПИСАНА РУКОВОДИТЕЛЕМ)' : 'МОЯ ЗП ЗА МЕСЯЦ'}</div></div>`}
+        <div class="summary-card"><div class="num" style="font-size:18px;">${formatMoney(c.bonusRevenue)}</div><div class="label">БОНУС ЗА ПЛАН (КАЖДОМУ)</div></div>
+        <div class="summary-card"><div class="num" style="font-size:18px;">${formatMoney(c.fund)}</div><div class="label">ФОНД ПЕРЕВЫПОЛНЕНИЯ (НА ВСЕХ)</div></div>
+        <div class="summary-card"><div class="num" style="font-size:18px;">${formatMoney(c.bonusConv)}</div><div class="label">БОНУС ЗА КОНВЕРСИЮ${c.convFinal ? ' · ЗАФИКСИРОВАН' : ' · ПРЕДВАРИТЕЛЬНО ДО ' + escapeHtml(c.convCut.slice(8,10) + '.' + c.convCut.slice(5,7))}</div></div>
+      </div>
+      <div class="analytics-section">
+        <h4 style="margin-top:0;">💰 Выручка отдела: ${formatMoney(R)} из ${formatMoney(P)} — ${pctTxt(c.revenuePct)} плана</h4>
+        ${bar(c.revenuePct, [60, 90])}
+        <div style="font-size:12.5px;color:var(--ink-soft);margin:6px 0 10px;">Оплаты в этом месяце по мероприятиям этого месяца (без оплат сертификатом и предоплат за другие месяцы) ${formatMoney(Math.round(rb.events))} · сертификаты ${formatMoney(Math.round(rb.certs))} · изделия ${formatMoney(Math.round(rb.items))} · заказы ${formatMoney(Math.round(rb.orders))}.${rb.noLogN ? ` <span style="color:#9A6B00;">Мероприятий без журнала оплат: ${rb.noLogN} на ${formatMoney(Math.round(rb.noLogSum))} — учтены по дате мероприятия, внесите оплаты в журнал.</span>` : ''} ${c.nextRev ? `<b style="color:#171512;">До бонуса ${formatMoney(c.nextRev.bonus)} осталось ${formatMoney(c.nextRev.need)}.</b>` : ''}${c.overAmount > 0 ? ` <b style="color:#171512;">Сверх плана ${formatMoney(c.overAmount)} → фонд 5% = ${formatMoney(c.fund)}.</b>` : ''}</div>
+        <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:6px;">${planCells.map(x=> cell(x[0], x[1], x[2], x[3])).join('')}</div>
+        ${canEdit ? `<div style="margin-top:10px;font-size:12.5px;">План отдела на месяц: <input type="number" id="mv3-plan" min="0" step="50000" value="${P}" style="width:130px;"> ₽ <button class="btn btn-ghost" id="mv3-plan-save" style="padding:4px 10px;font-size:12.5px;">Сохранить план</button></div>` : ''}
+      </div>
+      <div class="analytics-section">
+        <h4 style="margin-top:0;">🎯 Общая конверсия отдела: ${pctTxt(c.conv)} (${c.soldCount} из ${c.leadsCount} заявок месяца)</h4>
+        ${bar(c.conv, [54, 60, 70])}
+        <div style="font-size:12.5px;color:var(--ink-soft);margin:6px 0 10px;"><b style="color:#171512;">${c.convFinal ? '✓ Зафиксировано' : '⏳ Предварительно'}:</b> заявки, пришедшие в этом месяце, которые стали продажей до ${escapeHtml(c.convCut.slice(8,10) + '.' + c.convCut.slice(5,7))}. Бонус одинаковый обоим, выплачивается 15 числа следующего месяца — после поздних продаж по заявкам месяца.</div>
+        <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:6px;">${convCells.map(x=> cell(x[0], x[1], x[2], x[3])).join('')}</div>
+      </div>
+      <div class="analytics-section">
+        <h4 style="margin-top:0;">👥 По менеджерам</h4>
+        <div style="overflow-x:auto;"><table style="width:100%;border-collapse:collapse;font-size:13px;">
+          <tr style="color:var(--ink-soft);font-size:11.5px;text-align:right;"><th style="text-align:left;padding:4px 8px;">Менеджер</th><th style="padding:4px 8px;">Оклад</th><th style="padding:4px 8px;">За план</th><th style="padding:4px 8px;">Фонд сверх плана</th><th style="padding:4px 8px;">За конверсию</th><th style="padding:4px 8px;text-align:center;">Нарушения</th><th style="padding:4px 8px;">Итого</th></tr>
+          ${isOwnerSal || canEdit ? rows : (myPm ? rows.split('</tr>').filter(r=> r.includes('>' + escapeHtml(myPm.name) + '<')).join('</tr>') + '</tr>' : '')}
+        </table></div>
+        <div style="font-size:12px;color:var(--ink-soft);margin-top:8px;line-height:1.5;">Нарушения: ответ гостю позже 15 минут, заявка не внесена в CRM или без актуального статуса, скидка без согласования с руководителем. За каждое подтверждённое — минус ${formatMoney(C.penalty)} из бонуса за план. Фонд перевыполнения делится поровну, а если смен отработано по-разному (болезнь, отгул) — пропорционально сменам в графике менеджеров.${canEdit ? ` <button class="btn btn-ghost" id="mv3-viol-save" style="padding:4px 10px;font-size:12.5px;">Сохранить нарушения</button>` : ''}</div>
+      </div>
+    `;
+  }
   function renderManagerSalaryV2Html(c, label, isOwnerSal, mySalTotal, mySalEdited){
     const pctTxt = p=> (Math.floor(p*10)/10).toString().replace('.',',') + '%';
     const tierCol = (pct, active)=> active ? (Math.floor(pct) >= 90 ? '#75804F' : '#E8B84B') : '#F2ECDD';
@@ -22163,6 +22525,7 @@
         ${dsRentalHtml(e)}
         ${_gn ? `<div class="ds-cn" style="font-weight:500;">👥 ${whoLbl('гости')}${escapeHtml(_gn)}</div>` : ''}
         ${eventFormatText(e) ? `<div class="ds-cn" style="font-weight:600;">🎨 ${escapeHtml(eventFormatText(e))}</div>` : ''}
+        ${eventSpecLineHtml(e, 'ds-cn')}
         ${priv && e.ageCategory ? `<div class="ds-cn">🎂 ${escapeHtml(e.ageCategory)}</div>` : ''}
         ${priv && e.foodInfo ? `<div class="ds-cn">🍕 ${escapeHtml(e.foodInfo)}</div>` : ''}
         ${eventFilmLineHtml(e, 'ds-cn')}
@@ -23461,6 +23824,7 @@
           <button class="modal-close">×</button>
         </div>
         <div class="modal-body">
+          ${!isNew ? `<div style="margin:-4px 0 10px;">${whoLineHtml([{ icon:'🛍', verb:'продал(а)', by: (itemSale && itemSale.soldBy) || '— не записано', at: itemSale && itemSale.soldAt }])}</div>` : ''}
           <div class="row2">
             <div class="field">
               <label>Дата</label>
@@ -23660,7 +24024,7 @@
       if(certR.cert){
         const cert = state.certificates.find(c=>c.id===certR.cert.id);
         if(!Array.isArray(cert.redemptions)) cert.redemptions = [];
-        const red = { id: uid(), itemSaleId: updated.id, date: dateVal, amount: certAmt };
+        const red = { id: uid(), itemSaleId: updated.id, date: dateVal, amount: certAmt, by: (()=>{ try{ return feedWho(); }catch(e){ return ''; } })(), at: new Date().toISOString() };
         cert.redemptions.push(red);
         if(!cert.useDate) cert.useDate = dateVal;
         recalcCertStatusFromRedemptions(cert);
@@ -28365,6 +28729,7 @@
           <button class="modal-close">×</button>
         </div>
         <div class="modal-body">
+          ${!isNew ? `<div style="margin:-4px 0 10px;">${whoLineHtml([{ icon:'🎟', verb:'продал(а)', by: cert.soldBy || '— не записано', at: cert.soldAt }, ...(cert.redemptions||[]).filter(r=> r && r.by).map(r=> ({ icon:'✂', verb:'списал(а) ' + formatMoney(r.amount||0) + ':', by: r.by, at: r.at }))])}</div>` : ''}
           <div class="field">
             <label>Номер</label>
             <input type="text" id="c-number" value="${escapeHtml(String(cert.number!==undefined&&cert.number!==null?cert.number:''))}" placeholder="Например: 102 или СП-2026-015">
@@ -29628,6 +29993,14 @@
               const r = (state.refunds||[]).find(x=>x.id===id); if(!r) return;
               state.view = 'certificates'; state.certView = 'refunds';
               requireUnlock(()=>{ state.modal = {type:'refund', isNew:false, refund:{...r}}; render(); });
+            } else if(type === 'itemsale'){
+              const x = (state.itemSales||[]).find(z=> z.id === id); if(!x) return;
+              state.view = 'certificates'; state.certView = 'item-sales';
+              requireUnlock(()=>{ state.modal = {type:'item-sale', isNew:false, itemSale:{...x}}; render(); });
+            } else if(type === 'expense'){
+              const x = (state.expenses||[]).find(z=> z.id === id); if(!x) return;
+              state.view = 'book'; state.bookView = 'expenses';
+              requireUnlock(()=>{ state.modal = {type:'expense', isNew:false, expense:{...x}}; render(); });
             } else if(type === 'income'){
               const i = state.incomes.find(x=>x.id===id); if(!i) return;
               state.view = 'book'; state.bookView = 'incomes';
@@ -29636,8 +30009,10 @@
           };
         });
       };
-      searchInput.addEventListener('input', runSearch);
-      searchInput.addEventListener('focus', runSearch);
+      // на телефоне не ищем на каждую букву: ждём паузу в наборе 180 мс
+      let _gsT = null;
+      searchInput.addEventListener('input', ()=>{ clearTimeout(_gsT); _gsT = setTimeout(runSearch, searchInput.value.trim().length < 2 ? 0 : 180); });
+      searchInput.addEventListener('focus', ()=>{ if(searchInput.value.trim().length >= 2) runSearch(); else setTimeout(()=>{ try{ performGlobalSearch('ыы'); }catch(e){} }, 30); });
       document.addEventListener('click', (ev)=>{
         if(!ev.target.closest('.global-search-wrap')){
           searchResultsEl.style.display = 'none';
@@ -37178,14 +37553,9 @@
         // После записи сразу обновляем и локальную "отправную точку" слияния (_xBaseline), чтобы
         // следующее обычное сохранение в этой же вкладке не восприняло только что загруженные данные
         // как "локальные изменения к отмене".
-        const importFailed = [];
         const rawReplace = async (stateKey, storageKey, baselineKey, value)=>{
-          // записываем на сервер, и только при успехе меняем данные в этой вкладке — иначе экран показывал бы
-          // «восстановленное», а на сервере оставалось старое (и автоповтор затёр бы экран старыми данными)
-          const ok = await saveRaw(storageKey, value);
-          if(!ok){ importFailed.push(storageKey); return; }
-          try{ if(failedSaveKeys && failedSaveKeys.delete) failedSaveKeys.delete(storageKey); }catch(e){}
           state[stateKey] = value;
+          await saveRaw(storageKey, value);
           state[baselineKey] = JSON.parse(JSON.stringify(value));
         };
         if(Array.isArray(pendingImportData.spaces)) await rawReplace('spaces', 'spaces-config', '_spacesBaseline', pendingImportData.spaces);
@@ -37196,8 +37566,8 @@
         if(Array.isArray(pendingImportData.cashShifts)) await rawReplace('cashShifts', 'cash-shifts', '_cashShiftsBaseline', pendingImportData.cashShifts);
         if(Array.isArray(pendingImportData.cashAdjustments)) await rawReplace('cashAdjustments', 'cash-adjustments', '_cashAdjustmentsBaseline', pendingImportData.cashAdjustments);
         if(Array.isArray(pendingImportData.leads)) await rawReplace('leads', 'leads', '_leadsBaseline', pendingImportData.leads);
-        if(Array.isArray(pendingImportData.kpOffers)) await rawReplace('kpOffers', 'kp-offers', '_kpOffersBaseline', pendingImportData.kpOffers);
-        if(Array.isArray(pendingImportData.leadTasks)) await rawReplace('leadTasks', 'lead-tasks', '_leadTasksBaseline', pendingImportData.leadTasks);
+        if(Array.isArray(pendingImportData.kpOffers)) await rawReplace('kp-offers', 'kpOffers', '_kpOffersBaseline', pendingImportData.kpOffers);
+        if(Array.isArray(pendingImportData.leadTasks)) await rawReplace('lead-tasks', 'leadTasks', '_leadTasksBaseline', pendingImportData.leadTasks);
         if(Array.isArray(pendingImportData.clients)) await rawReplace('clients', 'clients', '_clientsBaseline', pendingImportData.clients);
         if(pendingImportData.crmSettings && typeof pendingImportData.crmSettings === 'object' && !Array.isArray(pendingImportData.crmSettings) && (pendingImportData.crmSettings.segments || pendingImportData.crmSettings.tags)){ state.crmSettings = pendingImportData.crmSettings; await saveCrmSettings(); }
         if(Array.isArray(pendingImportData.incomes)) await rawReplace('incomes', 'incomes', '_incomesBaseline', pendingImportData.incomes);
@@ -37229,11 +37599,6 @@
         if(Array.isArray(pendingImportData.historyDaily)) await rawReplace('historyDaily', 'history-daily', '_historyDailyBaseline', pendingImportData.historyDaily);
         if(Array.isArray(pendingImportData.customExpenseCategories)) await rawReplace('customExpenseCategories', 'custom-expense-categories', '_customExpenseCategoriesBaseline', pendingImportData.customExpenseCategories);
         if(Array.isArray(pendingImportData.customMarketingDirections)) await rawReplace('customMarketingDirections', 'custom-marketing-directions', '_customMarketingDirectionsBaseline', pendingImportData.customMarketingDirections);
-        if(importFailed.length){
-          statusEl.textContent = `Не удалось записать на сервер: ${importFailed.join(', ')}. Данные на сервере не изменены — нажмите «Заменить текущие данные» ещё раз.`;
-          statusEl.style.color = 'var(--danger)';
-          return;
-        }
         pendingImportData = null;
         recordAction('Данные восстановлены');
         state.modal = null;
@@ -37622,6 +37987,7 @@
             ${spaceBadge(sp,'sm')}${escapeHtml(sp.name)} · ${formatDateText(ev.date)} · ${ev.time}
           </div>
           <div style="font-size:14px;font-weight:500;">${escapeHtml(ev.title)}</div>
+          ${eventSpecLineHtml(ev, 'qh-spec')}
           ${ev.notes ? `<div id="qh-notes" style="font-size:13px;background:var(--paper-2);border-radius:var(--radius);padding:8px 10px;white-space:pre-wrap;"><b>Заметки:</b> ${escapeHtml(ev.notes)}</div>` : ''}
           ${(state.currentRole==='master' && guestNamesText(ev)) ? `<div id="qh-guests" style="font-size:13px;background:var(--paper-2);border-radius:var(--radius);padding:8px 10px;white-space:pre-wrap;"><b>Гости:</b> ${escapeHtml(guestNamesText(ev))}</div>` : ''}
           <div class="field">
@@ -38033,6 +38399,7 @@
                 : `<label class="mk-mini">цена в расписании <input type="number" class="ec-price" value="${c.price!==undefined&&c.price!==null&&c.price!==''?c.price:''}" min="0" step="100" placeholder="—" style="width:84px;"> ₽ / гость</label>`}
             </div>
           </div>
+          ${ecSpecsHtml(refItem ? refItem.name : (c.title||''), isNew)}
           ${isNew ? '' : ecVariantsHtml(c)}
           ${isNew ? '' : ecRulesHtml(c)}
           <div class="mk-sec"><div class="mk-sec-h">👤 Кто может вести</div>
@@ -38223,6 +38590,7 @@
         const apEl = card.querySelector('.ec-apron'), clEl = card.querySelector('.ec-cloth');
         if(apEl){ if(apEl.value) info.apron = apEl.value; else delete info.apron; }
         if(clEl){ if(clEl.value) info.cloth = clEl.value; else delete info.cloth; }
+        { const specs = ecSpecsRead(card); if(specs !== null){ if(specs.length) info.specs = specs; else delete info.specs; } }
         if(JSON.stringify(info) !== before){ if(Object.keys(info).length) state.mkInfo[name] = info; else delete state.mkInfo[name]; infoCh = true; }
         card.querySelectorAll('.ec-vdur').forEach(inp=>{
           const dn = inp.dataset.dname || name; const inf = { ...(state.mkInfo[dn] || {}) }; const b0 = JSON.stringify(inf);
@@ -42630,7 +42998,8 @@
   }
   const aclMin = (t)=>{ const m = String(t||'').match(/^(\d{1,2}):(\d{2})/); return m ? Number(m[1])*60 + Number(m[2]) : null; };
   const aclHM = (m)=>{ m = Math.max(0, Math.min(23*60+59, Math.round(m))); return pad(Math.floor(m/60)) + ':' + pad(m%60); };
-  const aclTs = (iso)=>{ if(!iso) return ''; const d = new Date(iso); return pad(d.getHours()) + ':' + pad(d.getMinutes()); };
+  // время отметки; если отметили в другой день (например, утром следующего) — с датой
+  const aclTs = (iso)=>{ if(!iso) return ''; const d = new Date(iso); if(isNaN(d)) return ''; const hm = pad(d.getHours()) + ':' + pad(d.getMinutes()); const ds = fmtDate(d); return (state.aclDate && ds !== state.aclDate) ? pad(d.getDate()) + '.' + pad(d.getMonth()+1) + ' ' + hm : hm; };
   function aclTpl(list){
     const L = ACL_LISTS[list || 'admin']; const t = state[L.stateKey];
     const base = (t && Array.isArray(t.items)) ? t : { items: L.defaults.map(x=> ({ ...x })), isDefault:true };
@@ -42717,8 +43086,13 @@
   function aclDayEvents(ds, allSpaces){
     return (state.events||[]).filter(e=> e && e.date === ds && e.status !== 'cancelled' && e.time && (allSpaces ? e.spaceId !== 's5' : aclSpacesFor().includes(e.spaceId))
       && !(typeof isOpenMasterSlot === 'function' && isOpenMasterSlot(e)) && !(typeof isUnassignedSlotProposal === 'function' && isUnassignedSlotProposal(e)))
-      .sort((a,b)=> String(a.time).localeCompare(String(b.time)));
+      .sort((a,b)=> aclEvStartMin(a) - aclEvStartMin(b) || String(a.time).localeCompare(String(b.time)));
   }
+  // время мероприятия в чек-листе — как в календаре: начало аренды до МК, если она есть (гости приходят к нему)
+  function aclEvStartMin(e){ try{ return effectiveStart(e); }catch(err){ return aclMin(e && e.time); } }
+  function aclEvTime(e){ try{ return eventStartLabel(e) || (e && e.time) || ''; }catch(err){ return (e && e.time) || ''; } }
+  // «17:30 (аренда), МК 18:00» — если начало аренды и МК различаются
+  function aclEvTimeFull(e){ const a = aclEvTime(e); return (e && e.time && a && a !== e.time) ? a + ' (аренда), МК ' + e.time : a; }
   function aclHostsOf(e){
     let names = [];
     try{ names = eventHostsWithPay(e).map(h=> h.name); }catch(err){}
@@ -42742,8 +43116,8 @@
   function aclDueMin(t){
     if(t.time && aclMin(t.time) !== null) return aclMin(t.time);
     const b = aclBounds(t.ds);
-    if(t.block === 'event' && t.event){ const s = aclMin(t.event.time); if(s !== null) return s - (Number(t.offset)||0); }
-    if(t.block === 'prep' && t.event && t.event.date === t.ds){ const s0 = aclMin(t.event.time); if(s0 !== null) return Math.max(0, s0 - 60); }
+    if(t.block === 'event' && t.event && t.event.time){ const s = aclEvStartMin(t.event); if(s !== null && !isNaN(s)) return s - (Number(t.offset)||0); }
+    if(t.block === 'prep' && t.event && t.event.date === t.ds && t.event.time){ const s0 = aclEvStartMin(t.event); if(s0 !== null && !isNaN(s0)) return Math.max(0, s0 - 60); }
     { const bl = aclBlockOf(t.list || 'admin', t.block); if(bl && bl.due && aclMin(bl.due) !== null) return aclMin(bl.due); }
     if(t.block === 'open') return b.start + 30;
     if(t.block === 'mstart') return 11*60;
@@ -42818,7 +43192,7 @@
     const dm = (d)=> d.slice(8,10) + '.' + d.slice(5,7);
     (state.events||[]).forEach(e=>{
       if(!e || !e.date || e.status === 'cancelled' || e.date < ds || e.date > until) return;
-      const start2 = addDaysIso(e.date, -2); const when = dm(e.date) + (e.time ? ' ' + e.time : '');
+      const start2 = addDaysIso(e.date, -2); const when = dm(e.date) + (e.time ? ' ' + aclEvTime(e) : '');
       if(isCinemaEvent(e.title) && ds >= start2){
         const f = eventFilm(e);
         out.push({ id: 'auto|film|' + e.id, ds, block:'prep', event: e, kind:'film', since: start2,
@@ -42845,7 +43219,7 @@
   // старший админ — без ведущего, отчёт мастера; менеджер — детали от клиента, фильм для «Кино и вино»
   function aclAutoTasks(ds, list){
     const dm = (d)=> d.slice(8,10) + '.' + d.slice(5,7);
-    const when = (e)=> dm(e.date) + (e.time ? ' ' + e.time : '');
+    const when = (e)=> dm(e.date) + (e.time ? ' ' + aclEvTime(e) : '');
     const ttl = (e)=> '«' + (e.title || e.product || 'мероприятие') + '»';
     const out = [];
     if(list === 'admin'){
@@ -42912,7 +43286,7 @@
         out.push({ id:'auto|host|' + e.id, ds, block:'scontrol', event:e, kind:'host',
           text: (slot ? 'Открытый слот без мастера: ' : 'Нет ведущего: ') + ttl(e) + ' ' + when(e) + (av.length ? ' — откликнулись: ' + av.join(', ') : ''),
           hint: av.length ? 'Выберите мастера в карточке («✎ мастер»)' : 'Найти ведущего; пункт закроется сам, когда мастер будет назначен',
-          time: e.date === ds && e.time ? aclHM(Math.max(0, aclMin(e.time) - 120)) : '', autoDoneNow: !noHost && !slot, via:'ведущий назначен' });
+          time: e.date === ds && e.time ? aclHM(Math.max(0, aclEvStartMin(e) - 120)) : '', autoDoneNow: !noHost && !slot, via:'ведущий назначен' });
       });
       // 5) после МК: отметить «не пришёл» и отчёт мастера — за этот день и хвосты за вчера
       [addDaysIso(ds, -1), ds].forEach(d=>{
@@ -42973,15 +43347,65 @@
     else state.adminChecklistMarks = [...arr, { id: task.id, ds: task.ds, list: task.list || 'admin', itemId: task.itemId || '', eventId: task.eventId || '', createdAt: new Date().toISOString(), ...patch }];
   }
   let _aclSaveTimer = null, _aclSaveChain = Promise.resolve();
+  // _aclPending — сколько сохранений отметок ещё в очереди/в пути: пока они есть, свежие данные с сервера не подставляем
+  let _aclPending = 0;
   function aclQueueSave(){
-    state._aclDirty = Date.now(); clearTimeout(_aclSaveTimer);
-    _aclSaveTimer = setTimeout(()=>{ _aclSaveChain = _aclSaveChain.then(()=> saveAdminChecklistMarks()).catch(()=> showToast('Не удалось сохранить отметку — проверьте интернет', 'error')).finally(()=>{ if(Date.now() - state._aclDirty > 300) state._aclDirty = 0; }); }, 400);
+    state._aclDirty = Date.now(); state._aclTouchedAt = Date.now(); clearTimeout(_aclSaveTimer);
+    _aclSaveTimer = setTimeout(()=>{ _aclPending++; _aclSaveChain = _aclSaveChain.then(()=> saveAdminChecklistMarks()).catch(()=> showToast('Не удалось сохранить отметку — проверьте интернет', 'error')).finally(()=>{ _aclPending = Math.max(0, _aclPending - 1); if(!_aclPending && Date.now() - state._aclDirty > 300) state._aclDirty = 0; }); }, 400);
+  }
+  // ===== сохранение отметок чек-листа =====
+  // Отметки никогда не удаляются из списка — только меняются. Поэтому сливаем по каждой отметке отдельно:
+  // побеждает более свежая версия (updatedAt), а отметка, которой нет на сервере, дописывается.
+  // Раньше при одновременной работе двух админов на медленном интернете один телефон перезаписывал
+  // список целиком, второй принимал это как «галочки сняли» — и отметки пропадали.
+  function aclMarkTs(m){
+    if(!m) return 0; let t = 0;
+    ['updatedAt','doneAt','undoneAt','notDoneAt','photoAt','wineAt','at','createdAt'].forEach(k=>{ const x = m[k] ? Date.parse(m[k]) : 0; if(x > t) t = x; });
+    return t;
+  }
+  function aclMergeMarks(server, local){
+    const map = new Map((server||[]).filter(m=> m && m.id).map(m=> [m.id, m]));
+    (local||[]).forEach(m=>{ if(!m || !m.id) return; const s = map.get(m.id); if(!s || aclMarkTs(m) > aclMarkTs(s)) map.set(m.id, m); });
+    return Array.from(map.values());
   }
   async function saveAdminChecklistMarks(){
-    await saveCollectionMerged('admin-checklist-marks', state.adminChecklistMarks||[], state._adminChecklistMarksBaseline||[], (finalArr)=>{
-      state.adminChecklistMarks = finalArr;
-      state._adminChecklistMarksBaseline = JSON.parse(JSON.stringify(finalArr));
-    });
+    const KEY = 'admin-checklist-marks';
+    // то, что изменили в этой вкладке с прошлого сохранения, помечаем временем — так оно «свежее» серверной версии
+    const now = new Date().toISOString();
+    const base = new Map((state._adminChecklistMarksBaseline||[]).filter(Boolean).map(m=> [m.id, JSON.stringify(m)]));
+    state.adminChecklistMarks = (state.adminChecklistMarks||[]).map(m=> (m && base.get(m.id) !== JSON.stringify(m)) ? { ...m, updatedAt: now } : m);
+    const sent = JSON.parse(JSON.stringify(state.adminChecklistMarks));
+    const readServer = async ()=>{
+      for(let a = 0; a < 3; a++){
+        try{ const r = await window.storage.get(KEY, true); const v = r ? JSON.parse(r.value) : []; return Array.isArray(v) ? v : []; }
+        catch(e){ if(a < 2) await sleep(500 * (a + 1)); }
+      }
+      return null;
+    };
+    let server = await readServer();
+    if(!server){ if(typeof SAVE_RETRY_BY_KEY !== 'undefined' && SAVE_RETRY_BY_KEY[KEY]) noteSaveFailed(KEY); else showSaveError(); throw new Error('marks: server unreachable'); }
+    let merged = aclMergeMarks(server, sent);
+    // запись + проверка: если в ту же секунду писал другой телефон и наши отметки пропали — сливаем и пишем ещё раз
+    for(let attempt = 0; attempt < 5; attempt++){
+      if(JSON.stringify(merged) !== JSON.stringify(server)){
+        const ok = await storageSetWithRetry(KEY, JSON.stringify(merged));
+        if(!ok) throw new Error('marks: write failed');
+      }
+      await sleep(350 + Math.random() * 450);
+      const back = await readServer(); if(!back) break;
+      const backMap = new Map(back.filter(Boolean).map(m=> [m.id, m]));
+      const lost = merged.some(m=>{ const b = backMap.get(m.id); return !b || aclMarkTs(b) < aclMarkTs(m); });
+      server = back;
+      if(!lost){ merged = aclMergeMarks(back, merged); break; }
+      merged = aclMergeMarks(back, merged);
+    }
+    // своё состояние: серверная версия + то, что успели отметить, пока шло сохранение
+    const sentRaw = new Map(sent.map(m=> [m.id, JSON.stringify(m)]));
+    const final = new Map(merged.map(m=> [m.id, m]));
+    (state.adminChecklistMarks||[]).forEach(m=>{ if(m && sentRaw.get(m.id) !== JSON.stringify(m)) final.set(m.id, m); });
+    state.adminChecklistMarks = Array.from(final.values());
+    state._adminChecklistMarksBaseline = JSON.parse(JSON.stringify(merged));
+    state._aclMarksRaw = null;
   }
   async function saveAdminChecklistTpl(list){
     const L = ACL_LISTS[list || 'admin']; const t = aclTpl(L.key); const { isDefault, ...clean } = t;
@@ -42991,10 +43415,16 @@
   // свежие отметки с сервера (два админа отмечают с разных телефонов)
   function aclRefresh(force){
     if(!force && Date.now() - (state._aclFreshAt||0) < 15000) return;
-    state._aclFreshAt = Date.now();
+    state._aclFreshAt = Date.now(); const reqAt = Date.now();
     Promise.all([window.storage.get('admin-checklist-marks', true).catch(()=>null), window.storage.get('admin-checklist-template', true).catch(()=>null), window.storage.get('manager-checklist-template', true).catch(()=>null), window.storage.get('senior-checklist-template', true).catch(()=>null)]).then(([r, tp, mtp, stp])=>{
       let ch = false;
-      try{ if(r && !state._aclDirty && r.value !== state._aclMarksRaw){ state._aclMarksRaw = r.value; const v = JSON.parse(r.value); if(Array.isArray(v) && JSON.stringify(v) !== JSON.stringify(state.adminChecklistMarks)){ state.adminChecklistMarks = v; state._adminChecklistMarksBaseline = JSON.parse(JSON.stringify(v)); ch = true; } } }catch(e){}
+      try{ if(r && !state._aclDirty && !_aclPending && !((state._aclTouchedAt||0) >= reqAt) && r.value !== state._aclMarksRaw){ state._aclMarksRaw = r.value; const v = JSON.parse(r.value); if(Array.isArray(v)){
+          // сливаем, а не заменяем: если чужая запись затёрла наши отметки, они остаются и дописываются на сервер
+          const mg = aclMergeMarks(v, state.adminChecklistMarks||[]);
+          if(JSON.stringify(mg) !== JSON.stringify(state.adminChecklistMarks)){ state.adminChecklistMarks = mg; ch = true; }
+          state._adminChecklistMarksBaseline = JSON.parse(JSON.stringify(v));
+          if(JSON.stringify(mg) !== JSON.stringify(v)){ state._aclHealAt = Date.now(); aclQueueSave(); }
+        } } }catch(e){}
       try{ if(tp && tp.value !== state._aclTplRaw){ state._aclTplRaw = tp.value; let v = JSON.parse(tp.value); if(v && Array.isArray(v.items) && !v.rev4) v = aclMigrateAdmin2(v); if(v && Array.isArray(v.items) && JSON.stringify(v) !== JSON.stringify(state.adminChecklistTpl)){ state.adminChecklistTpl = v; ch = true; } } }catch(e){}
       try{ if(mtp){ const v = JSON.parse(mtp.value); if(v && Array.isArray(v.items) && JSON.stringify(v) !== JSON.stringify(state.managerChecklistTpl)){ state.managerChecklistTpl = v; ch = true; } } }catch(e){}
       try{ if(stp){ const v = JSON.parse(stp.value); if(v && Array.isArray(v.items) && JSON.stringify(v) !== JSON.stringify(state.seniorChecklistTpl)){ state.seniorChecklistTpl = v; ch = true; } } }catch(e){}
@@ -43084,7 +43514,7 @@
       const sp = getSpace(e.spaceId) || {};
       let g = 0; try{ g = scheduleGuestsCount(e); }catch(err){} if(!g) g = Number(e.guests) || 0; total += g;
       return `<div style="display:flex;gap:8px;align-items:baseline;flex-wrap:wrap;padding:2px 0;">
-        <span style="min-width:96px;">${escapeHtml(aclDateText(e.date).replace(/\s\d{4}$/, ''))}</span><b>${escapeHtml(e.time||'')}</b>
+        <span style="min-width:96px;">${escapeHtml(aclDateText(e.date).replace(/\s\d{4}$/, ''))}</span><b>${escapeHtml(aclEvTime(e))}</b>
         <span style="flex:1;min-width:140px;">«${escapeHtml(e.title||'МК')}»${sp.name ? ' · ' + escapeHtml(sp.name) : ''}</span>
         <span class="acl-sub">гостей: <b>${g || '—'}</b></span>
         <button class="acl-mini-btn" data-acl-openev="${escapeHtml(e.id)}" title="Открыть мероприятие">📅</button></div>`;
@@ -43263,7 +43693,7 @@
       const evs = aclDayEvents(t.ds, true);
       if(!evs.length) return `<div class="acl-extra">На этот день мероприятий нет.</div>`;
       return `<div class="acl-extra">${evs.map(e=>{ const sp = getSpace(e.spaceId) || {}; const hs = aclHostsOf(e);
-        return `<div>🕒 <b>${escapeHtml(e.time)}</b> · ${escapeHtml(sp.name||'')} · «${escapeHtml(e.title||'МК')}»${hs.length ? ' · ' + escapeHtml(hs.join(', ')) : ''}${Number(e.guests) ? ' · гостей: ' + escapeHtml(String(e.guests)) : ''}</div>`; }).join('')}</div>`;
+        return `<div>🕒 <b>${escapeHtml(aclEvTimeFull(e))}</b> · ${escapeHtml(sp.name||'')} · «${escapeHtml(e.title||'МК')}»${hs.length ? ' · ' + escapeHtml(hs.join(', ')) : ''}${Number(e.guests) ? ' · гостей: ' + escapeHtml(String(e.guests)) : ''}</div>`; }).join('')}</div>`;
     }
     if(t.auto === 'handover-read'){
       const n = aclPrevNote(t.ds);
@@ -43294,7 +43724,7 @@
     }
     if(t.auto === 'handover-write'){
       const n = aclNote(t.ds) || {};
-      const leftovers = aclTasks(t.ds, 'admin').filter(x=> x.id !== t.id && !x.done && x.block !== 'evening').map(x=> '— ' + x.text + (x.event ? ' (' + x.event.time + ')' : ''));
+      const leftovers = aclTasks(t.ds, 'admin').filter(x=> x.id !== t.id && !x.done && x.block !== 'evening').map(x=> '— ' + x.text + (x.event ? ' (' + aclEvTime(x.event) + ')' : ''));
       const placeholder = 'Что не успела: …\nВажная информация: кто-то приедет за документами, села колонка, закончился размен, сколы на керамике…';
       return `<div class="acl-extra">
         <textarea id="acl-note" rows="4" placeholder="${escapeHtml(placeholder)}">${escapeHtml(n.text || '')}</textarea>
@@ -43495,7 +43925,7 @@
         const evs = aclDayEvents(ds);
         inner = evs.length ? evs.map(e=>{ const sp = getSpace(e.spaceId) || {}; const el = list.filter(t=> t.eventId === e.id); if(!el.length) return '';
           const d = el.filter(t=> t.done).length;
-          return `<div class="acl-ev"><div class="acl-ev-h">🕒 ${escapeHtml(e.time)} · ${escapeHtml(sp.name||'')} · «${escapeHtml(e.title||'МК')}»${aclHostsOf(e).length ? ' · ' + escapeHtml(aclHostsOf(e).join(', ')) : ''} <span class="acl-sub">${d}/${el.length}</span></div>${aclDecorLine(e)}${el.map(aclRowHtml).join('')}</div>`; }).join('')
+          return `<div class="acl-ev"><div class="acl-ev-h">🕒 ${escapeHtml(aclEvTimeFull(e))} · ${escapeHtml(sp.name||'')} · «${escapeHtml(e.title||'МК')}»${aclHostsOf(e).length ? ' · ' + escapeHtml(aclHostsOf(e).join(', ')) : ''} <span class="acl-sub">${d}/${el.length}</span></div>${eventSpecLineHtml(e, 'acl-sub')}${aclDecorLine(e)}${el.map(aclRowHtml).join('')}</div>`; }).join('')
           : `<div class="acl-sub" style="padding:6px 0;">В этот день нет мастер-классов в Художественной, Мастерской и Лектории.</div>`;
         if(aclCanEdit()) inner = (f.type === 'decor' ? aclDecorForm() : `<button type="button" class="acl-mini-btn" data-acl-decor-edit style="margin:2px 0 6px;">🧺 Скатерти и фартуки — правило и исключения</button>`) + inner;
       } else inner = list.sort((a,c)=> aclDueMin(a) - aclDueMin(c)).map(aclRowHtml).join('');
@@ -43563,7 +43993,7 @@
       </div>
       <table class="acl-table"><thead><tr><th style="text-align:left;">День</th><th style="text-align:left;">${list === 'manager' ? 'Менеджер' : (list === 'senior' ? 'Старший админ' : 'Админы')}</th><th>Выполнено</th><th>Не сделано</th><th>Не отмечено</th></tr></thead><tbody>${rows || `<tr><td colspan="5" class="acl-sub">Пока нет данных за этот месяц. Контроль считается с ${escapeHtml(aclDateText(ACL_FROM))}, только по дням, где в графике стоит ${list === 'manager' ? 'менеджер' : (list === 'senior' ? 'старший админ' : 'админ')}.</td></tr>`}</tbody></table>
       ${people.length ? `<div class="acl-block" style="margin-top:14px;"><div class="acl-block-h">👤 Кто отмечал</div>${people.map(([n,r])=> `<div class="stat-row"><div class="stat-label" style="flex:1;">${escapeHtml(n)}</div><div style="width:120px;font-size:12px;">отметок: ${r.n}</div><div style="width:150px;font-size:12px;">вовремя: ${Math.round(r.onTime / r.n * 100)}%</div></div>`).join('')}</div>` : ''}
-      ${nd.length ? `<div class="acl-block" style="margin-top:14px;"><div class="acl-block-h">✕ Не сделано — причины</div>${nd.sort((a,b)=> b.ds.localeCompare(a.ds)).map(t=> `<div class="stat-row" style="align-items:flex-start;"><div style="width:110px;font-size:12px;">${escapeHtml(aclDateText(t.ds))}</div><div style="flex:1;font-size:13px;"><b>${escapeHtml(t.text)}</b>${t.event ? ' <span class="acl-sub">(' + escapeHtml(t.event.time + ' «' + (t.event.title||'') + '»') + ')</span>' : ''}<div class="acl-bad">${escapeHtml(t.reason || 'без причины')} · ${escapeHtml(t.notDoneBy||'')}</div></div></div>`).join('')}</div>` : ''}`;
+      ${nd.length ? `<div class="acl-block" style="margin-top:14px;"><div class="acl-block-h">✕ Не сделано — причины</div>${nd.sort((a,b)=> b.ds.localeCompare(a.ds)).map(t=> `<div class="stat-row" style="align-items:flex-start;"><div style="width:110px;font-size:12px;">${escapeHtml(aclDateText(t.ds))}</div><div style="flex:1;font-size:13px;"><b>${escapeHtml(t.text)}</b>${t.event ? ' <span class="acl-sub">(' + escapeHtml(aclEvTime(t.event) + ' «' + (t.event.title||'') + '»') + ')</span>' : ''}<div class="acl-bad">${escapeHtml(t.reason || 'без причины')} · ${escapeHtml(t.notDoneBy||'')}</div></div></div>`).join('')}</div>` : ''}`;
   }
   function aclFindTask(id){ return aclTasks(state.aclDate, aclCurList()).find(t=> t.id === id); }
   function aclShowPhoto(dataUrl){
@@ -43873,7 +44303,7 @@
       if(!reason){ showGapWarningBanner('Напишите, почему не получилось — так старшему администратору проще помочь.'); return; }
       aclUpsertMark(t, { notDone:true, reason, notDoneBy: aclMe(), notDoneAt: new Date().toISOString(), done:false, doneBy:'', doneAt:'' });
       state.aclForm = null; render(); await saveAdminChecklistMarks();
-      try{ sendPushNotification(t.list === 'manager' ? 'Чек-лист менеджера: не сделано' : 'Чек-лист смены: не сделано', `${aclMe()}: ${t.text}${t.event ? ' (' + t.event.time + ')' : ''} — ${reason}`, ACL_LISTS[t.list || 'admin'].push); }catch(e){}
+      try{ sendPushNotification(t.list === 'manager' ? 'Чек-лист менеджера: не сделано' : 'Чек-лист смены: не сделано', `${aclMe()}: ${t.text}${t.event ? ' (' + aclEvTime(t.event) + ')' : ''} — ${reason}`, ACL_LISTS[t.list || 'admin'].push); }catch(e){}
       try{ recordAction('Чек-лист: не сделано', `${t.text} · ${reason}`); }catch(e){}
     };
     $$('[data-acl-reopen]').forEach(b=> b.onclick = async ()=>{ const t = aclFindTask(b.dataset.aclReopen); if(!t) return;
@@ -44506,7 +44936,7 @@
     <div class="analytics-section" style="margin-bottom:12px;"><h4>🗣 Обратная связь с сотрудниками</h4>
       <div class="fb-hint">Раз в месяц — встреча с каждым: плюсы, зоны роста и договорённости. На следующей встрече отмечаете, что удалось, и ставите новые. ${due ? `<b style="color:#C2433B;">Пора встретиться: ${due}.</b>` : 'Все встречи по графику ✓'} Записи видите только вы.</div>
       ${state._fbLoadErr ? '<div class="fb-hint" style="color:#C2433B;">⚠ Не удалось загрузить записи с сервера — обновите страницу, прежде чем что-то сохранять.</div>' : ''}</div>
-    <div class="fb-wrap"><div class="fb-list">${rows.map(card).join('') || '<div class="fb-empty">Список сотрудников пуст — добавьте людей в «Настройках доступа».</div>'}
+    <div class="fb-wrap"><div class="fb-list">${allTimeSearchBar('fb-q', 'fbQ', '🔍 Найти сотрудника: имя, должность…')}${(()=>{ const q = refNorm(state.fbQ || '').trim(); const list = q ? rows.filter(r=> atsMatch(q, [r.name, r.pos].join(' '))) : rows; return list.map(card).join('') || (q ? '<div class="fb-empty">Никого не нашлось.</div>' : ''); })() || '<div class="fb-empty">Список сотрудников пуст — добавьте людей в «Настройках доступа».</div>'}
       ${archN ? `<label class="fb-hint" style="margin-top:6px;"><input type="checkbox" data-fbarch="1" ${state.fbArch ? 'checked' : ''}> показать бывших сотрудников (${archN})</label>` : ''}</div>
       <div>${detail || '<div class="fb-empty">Выберите сотрудника слева</div>'}</div></div>`;
   }
@@ -44536,6 +44966,7 @@
   }
   function attachFeedbackEvents(){
     const $$ = s=> document.querySelectorAll(s), name = ()=>{ const p = fbPeople().find(x=> spKey(x.name) === state.fbSel); return p ? p.name : ((fbData().people[state.fbSel]||{}).name || state.fbSel); };
+    try{ bindAllTimeSearch('fb-q', 'fbQ'); }catch(e){}
     $$('[data-fbsel]').forEach(b=> b.onclick = ()=>{ if(state.fbForm && !confirm('Встреча не сохранена. Перейти к другому сотруднику без сохранения?')) return; state.fbSel = b.dataset.fbsel; state.fbForm = null; render(); });
     $$('[data-fbarch]').forEach(b=> b.onchange = ()=>{ state.fbArch = b.checked; render(); });
     $$('[data-fbnew]').forEach(b=> b.onclick = ()=>{ fbOpenForm(name(), null); render(); });
@@ -46138,6 +46569,8 @@
           <button class="modal-close">×</button>
         </div>
         <div class="modal-body">
+          ${!isNew && state.currentRole !== 'master' ? `<div style="margin:-4px 0 10px;">${evWhoHtml(ev)}</div>` : ''}
+          ${!isNew ? evSpecBoxHtml(ev) : ''}
           <div class="row2">
             <div class="field">
               <label>Пространство</label>
@@ -47952,7 +48385,7 @@
         const guestForPayment = p.guestId ? guestListArr.find(g=>g.id===p.guestId) : null;
         return `
         <div class="payment-log-row" data-idx="${i}" style="display:flex;justify-content:space-between;align-items:center;font-size:12px;color:var(--ink-soft);font-family:var(--font-mono);">
-          <span>+${formatMoneyPrecise(p.amount)}${guestForPayment?' · '+escapeHtml(guestForPayment.name||'гость'):''}${p.source?' · '+escapeHtml(p.source):''}${p.type?' · '+(PAYMENT_TYPE_LABEL[p.type]||p.type):''}${p.date?' · '+formatDateText(p.date):(p.ts?' · '+new Date(p.ts).toLocaleString('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}):'')}</span>
+          <span>+${formatMoneyPrecise(p.amount)}${guestForPayment?' · '+escapeHtml(guestForPayment.name||'гость'):''}${p.source?' · '+escapeHtml(p.source):''}${p.type?' · '+(PAYMENT_TYPE_LABEL[p.type]||p.type):''}${p.date?' · '+formatDateText(p.date):(p.ts?' · '+new Date(p.ts).toLocaleString('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}):'')}${p.by ? ' · принял(а): ' + escapeHtml(p.by) : ''}</span>
           <button type="button" class="payment-del" data-idx="${i}" style="background:none;border:none;color:var(--danger);cursor:pointer;font-size:11px;font-family:var(--font-body);">убрать</button>
         </div>
       `;
@@ -48752,7 +49185,7 @@
     // списание с сертификата в оплату мероприятия — опционально помечается конкретным гостем (guestId)
     async function performCertRedemption({cert, amount, guestId}){
       const dateVal = overlay.querySelector('#f-date') ? overlay.querySelector('#f-date').value : (state.modal.event.date || todayStr());
-      const redemption = { id: uid(), eventId: state.modal.event.id, date: dateVal || todayStr(), amount };
+      const redemption = { id: uid(), eventId: state.modal.event.id, date: dateVal || todayStr(), amount, by: (()=>{ try{ return feedWho(); }catch(e){ return ''; } })(), at: new Date().toISOString() };
       if(!Array.isArray(cert.redemptions)) cert.redemptions = [];
       cert.redemptions.push(redemption);
       cert.status = certRemaining(cert) <= 0 ? 'used' : 'partial';
