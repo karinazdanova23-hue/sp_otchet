@@ -2950,9 +2950,11 @@
   }
 
   const CERT_CHANNELS = ['Лично','ТГ','ВК','Инста','Сайт','Макс'];
-  const CERT_TYPES = ['Электронный','Печатный'];
+  const CERT_TYPES = ['Электронный','Печатный','Шар','Круг']; // вид сертификата: шар и круг — по просьбе руководителя (дек 2026)
   const CERT_STATUS_LABEL = { in_progress: 'В процессе', partial: 'Частично использован', used: 'Использован', refunded: 'Возвращён' };
 
+  // «Точка» — оплата по QR-коду; в интерфейсе подписываем «Точка (QR-код)», а в данных остаётся «Точка»
+  function accLabel(v){ return String(v) === 'Точка' ? 'Точка (QR-код)' : (v === undefined || v === null ? '' : v); }
   const REFUND_SOURCES = ['YCLIENTS', 'Точка'];
   const REFUND_STATUS_LABEL = { in_progress: 'В процессе', refunded: 'Возвращено' };
 
@@ -10636,7 +10638,7 @@
     const row = (attrs, main, sub)=> `<div class="stat-row rem-row" ${attrs} style="cursor:pointer;"><div class="stat-label" style="width:100%;flex:1;">${main}<div style="font-size:12px;color:var(--ink-soft);margin-top:2px;">${sub}</div></div></div>`;
     const unpaidHtml = r.unpaid.slice(0, 25).map(x=> row(`data-remev="${x.e.id}"`, `<b>${escapeHtml(x.e.title||'без названия')}</b> · ${escapeHtml(formatDateText(x.e.date))}${x.e.guestName?' · '+escapeHtml(x.e.guestName):''}`, `Не доплачено: <b style="color:var(--status-red);">${escapeHtml(formatMoney(x.rem))}</b>`)).join('') + (r.unpaid.length > 25 ? `<div style="font-size:12px;color:var(--ink-soft);">…и ещё ${r.unpaid.length-25}</div>` : '');
     const certHtml = r.certs.slice(0, 20).map(x=> row(`data-remcert="${x.c.id}"`, `🎁 №${escapeHtml(String(x.c.number))} · ${escapeHtml(x.c.ownerName||'без имени')}`, `Истекает ${escapeHtml(formatDateText(x.exp))} · ${escapeHtml(formatMoney(x.c.amount||0))}${x.c.ownerContact?' · '+escapeHtml(x.c.ownerContact):''}`)).join('') + (r.certs.length > 20 ? `<div style="font-size:12px;color:var(--ink-soft);">…и ещё ${r.certs.length-20}</div>` : '');
-    const leadHtml = r.leads.slice(0, 20).map(l=> row(`data-remlead="${l.id}"`, `📝 ${escapeHtml(l.contact||l.name||'без контакта')}`, `${escapeHtml(formatDateText(l.requestDate))} · ${escapeHtml(leadStatusLabel(leadStatus(l)))} · ${escapeHtml(l.source||'')} ${escapeHtml(l.product||'')}`)).join('') + (r.leads.length > 20 ? `<div style="font-size:12px;color:var(--ink-soft);">…и ещё ${r.leads.length-20}</div>` : '');
+    const leadHtml = r.leads.slice(0, 20).map(l=> row(`data-remlead="${l.id}"`, `📝 ${escapeHtml(l.contact||l.name||'без контакта')}`, `${escapeHtml(formatDateText(l.requestDate))} · ${escapeHtml(leadStatusLabel(leadStatus(l)))} · ${escapeHtml(accLabel(l.source||''))} ${escapeHtml(l.product||'')}`)).join('') + (r.leads.length > 20 ? `<div style="font-size:12px;color:var(--ink-soft);">…и ещё ${r.leads.length-20}</div>` : '');
     const payHtml = r.payouts.map(x=> row(`data-rempay="1"`, `Проценты уволенной менеджеру — выплата ${escapeHtml(formatDateText(x.pr.pay))}`, `К выплате ${escapeHtml(formatMoney(x.sum))} (${x.n} шт.) · «Менеджеры → ЗП менеджеров»`)).join('');
     return `
       <div class="modal" style="max-width:620px;">
@@ -12624,7 +12626,24 @@
   // следующий номер сертификата — по очереди за ПРЕДЫДУЩИМ (последним по дате продажи, при равных датах —
   // последним добавленным): был 23 → будет 24; формат сохраняется («СП-023» → «СП-024»); занятые номера пропускаются
   function certNumParts(n){ const s = String(n ?? '').trim(); const m = s.match(/^(.*?)(\d+)(\D*)$/); return m ? { pre: m[1], num: Number(m[2]), width: m[2].length, suf: m[3] } : null; }
+  // 🔢 с 08.12.2026 — сквозная нумерация проданных сертификатов в формате «номер-год»: 1-26, 2-26 … (с нового года снова с 1: 1-27).
+  // Маркетинговые в нумерацию не входят — им номер ставят вручную.
+  const CERT_SERIES_FROM = '2026-12-08';
+  function certSeriesParts(n){ const m = String(n ?? '').trim().match(/^(\d+)-(\d{2})$/); return m ? { num: Number(m[1]), yy: m[2] } : null; }
+  function certSeriesNext(ds){
+    const d = ds && ds >= CERT_SERIES_FROM ? ds : todayStr(); const yy = d.slice(2,4);
+    let max = 0;
+    (state.certificates||[]).forEach(c=>{ if(!c || c.purpose === 'marketing') return; const p = certSeriesParts(c.number); if(p && p.yy === yy) max = Math.max(max, p.num); });
+    let n = max + 1; while(certNumberTaken(n + '-' + yy)) n++;
+    return n + '-' + yy;
+  }
+  function certSeriesBoxHtml(num, id){
+    return `<div id="${id}" style="background:linear-gradient(135deg,#FFE27A,#FFC94D);border:2px solid #E0A800;border-radius:14px;padding:12px 14px;margin:0 0 12px;display:flex;align-items:center;gap:14px;box-shadow:0 2px 0 #E0A800;">
+      <div style="font-size:34px;font-weight:800;letter-spacing:.5px;color:#3A2A00;font-variant-numeric:tabular-nums;white-space:nowrap;flex-shrink:0;" data-series-num>${escapeHtml(String(num))}</div>
+      <div style="font-size:12.5px;color:#4A3800;line-height:1.35;"><b style="font-size:14px;">✍ Впишите этот номер в сертификат</b><br>Сквозная нумерация проданных сертификатов: номер-год. Маркетинговым — номер вручную.</div></div>`;
+  }
   function nextCertNumber(){
+    if(todayStr() >= CERT_SERIES_FROM) return certSeriesNext(todayStr());
     const list = (state.certificates||[]).filter(Boolean);
     const used = new Set(list.map(c=> String(c.number ?? '').trim().toLowerCase()));
     let last = null, lastKey = '';
@@ -14007,7 +14026,7 @@
             ${canWork ? (attached ? `<button type="button" class="btn btn-ghost cpe-rep-del" data-eid="${e.id}" style="padding:2px 8px;font-size:12px;">убрать</button>` : `<button type="button" class="btn btn-ghost cpe-rep-add" data-eid="${e.id}" style="padding:2px 8px;font-size:12px;">+ прикрепить</button>`) : ''}</div>
           ${attached ? `${r.unique && r.unique.trim() ? `<div style="margin-top:4px;"><b>Уникальное на МК:</b> ${escapeHtml(r.unique)}</div>` : ''}
             ${r.professions ? `<div style="margin-top:2px;"><b>Профессии гостей:</b> ${escapeHtml(r.professions)}</div>` : ''}
-            ${r.source ? `<div style="margin-top:2px;"><b>Откуда узнали:</b> ${escapeHtml(r.source)}</div>` : ''}
+            ${r.source ? `<div style="margin-top:2px;"><b>Откуда узнали:</b> ${escapeHtml(accLabel(r.source))}</div>` : ''}
             ${r.ratingComment ? `<div style="margin-top:2px;"><b>Об оценке:</b> ${escapeHtml(r.ratingComment)}</div>` : ''}
             ${r.hasPhoto ? `<div class="cpe-rep-photo" data-eid="${e.id}" style="margin-top:6px;font-size:11.5px;color:#8C8C8C;">Загрузка фото…</div>` : ''}` : (r.unique ? `<div style="margin-top:3px;color:#5C5650;">${escapeHtml(String(r.unique))}</div>` : '')}
         </div>`; };
@@ -15217,7 +15236,7 @@
           </div>
           <span class="rf-rating${low?' low':''}">★ ${escapeHtml(String(r.rating))}/5</span>
         </div>
-        <div class="rf-field"><b>Откуда гости узнали про СП:</b> ${escapeHtml(r.source||'—')}</div>
+        <div class="rf-field"><b>Откуда гости узнали про СП:</b> ${escapeHtml(accLabel(r.source||'—'))}</div>
         <div class="rf-field"><b>Профессии гостей:</b> ${escapeHtml(r.professions||'—')}</div>
         ${r.unique && r.unique.trim() ? `<div class="rf-field"><b>Уникальное на МК:</b> ${escapeHtml(r.unique)}</div>` : ''}
         ${r.ratingComment && r.ratingComment.trim() ? `<div class="rf-field" style="${low?'color:var(--status-red);':''}"><b>Расшифровка оценки:</b> ${escapeHtml(r.ratingComment)}</div>` : ''}
@@ -15554,6 +15573,8 @@
 
     const printedCount = state.certificates.filter(c=>c.certType==='Печатный').length;
     const electronicCount = state.certificates.filter(c=>c.certType==='Электронный').length;
+    const ballCount = state.certificates.filter(c=>c.certType==='Шар').length;
+    const circleCount = state.certificates.filter(c=>c.certType==='Круг').length;
 
     function renderCertRow(c){
       return `
@@ -15623,7 +15644,7 @@
     return `
       ${monthlyHtml}
       <div class="cert-toolbar">
-        <div style="font-size:12px;color:var(--ink-soft);font-family:var(--font-mono);">Всего: ${state.certificates.length} · В процессе: ${state.certificates.filter(c=>c.status!=='used').length} · Использовано: ${state.certificates.filter(c=>c.status==='used').length} · 🖨 Печатных: ${printedCount} · 💻 Электронных: ${electronicCount}</div>
+        <div style="font-size:12px;color:var(--ink-soft);font-family:var(--font-mono);">Всего: ${state.certificates.length} · В процессе: ${state.certificates.filter(c=>c.status!=='used').length} · Использовано: ${state.certificates.filter(c=>c.status==='used').length} · 🖨 Печатных: ${printedCount} · 💻 Электронных: ${electronicCount} · 🎈 Шар: ${ballCount} · ⭕ Круг: ${circleCount}</div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
           <button class="btn btn-ghost" id="btn-gen-gift-cert">🎁 Создать сертификат</button>
           ${gcCanManageDesigns() ? `<button class="btn btn-ghost" id="btn-gift-cert-designs" onclick="window.__openGcDesigns && window.__openGcDesigns()">🎨 Дизайны</button>` : ''}
@@ -15853,7 +15874,7 @@
               <div class="cell">${r.requestDate ? formatDateText(r.requestDate) : '—'}</div>
               <div class="amount">${r.amount!==undefined&&r.amount!==null ? formatMoney(r.amount) : ''}</div>
               <div class="cell">${r.paymentDate ? formatDateText(r.paymentDate) : '—'}</div>
-              <div class="cell">${escapeHtml(r.source||'')}</div>
+              <div class="cell">${escapeHtml(accLabel(r.source||''))}</div>
               <div><span class="cert-badge ${r.status==='refunded'?'used':'in_progress'}">${REFUND_STATUS_LABEL[r.status||'in_progress']}</span></div>
               <div class="reason">${r.contact ? refundContactLinksHtml(r.contact, true) + ' · ' : (r.status !== 'refunded' ? '<span style="color:var(--danger);font-size:11px;">нет контакта · </span>' : '')}${escapeHtml(r.reason||'')}${r.source==='Точка'&&r.fullName?' · '+escapeHtml(r.fullName):''}${r.eventId?' <span style="color:var(--ink-soft);font-size:11px;">🔗 '+escapeHtml(linkedEventLabel(r.eventId))+(r.guestId?' — '+escapeHtml(linkedRefundGuestLabel(r.eventId, r.guestId)):'')+'</span>':''}${r.manualLabel?' <span style="color:var(--ink-soft);font-size:11px;">📝 '+escapeHtml(r.manualLabel)+'</span>':''}${r.certId?' <span style="color:var(--ink-soft);font-size:11px;">🎟 '+escapeHtml(linkedCertLabel(r.certId))+'</span>':''}</div>
             </div>
@@ -17571,10 +17592,11 @@
       const cl = crmClientOfLead(l, crmIdx);
       return `<div class="lb-card" draggable="${st==='sold'?'false':'true'}" data-lid="${escapeHtml(l.id)}">
         <div class="lb-meta"><span style="font-weight:700;color:${isB2b?'#7E57A8':'#2F8F9D'};">${isB2b?'B2B':'B2C'}</span> · ${escapeHtml(l.owner||'не назначен')} · ${escapeHtml(l.product||'')}${l.location==='offsite'?' · выезд':''}${l.promo?' · 🎟 '+escapeHtml(l.promo):''}${l.kind==='b2b' && l.company ? ' · 🏢 '+escapeHtml(l.company)+(l.niche?' ('+escapeHtml(l.niche)+')':'') : ''}</div>
+        <div style="margin:2px 0;">${leadTierChipHtml(l)}</div>
         <div class="lb-title"><b>${escapeHtml(l.contact||'без контакта')}</b>${l.quick ? ' <span title="Записана быстро — дозаполните продукт, дату, сумму" style="display:inline-block;background:#E8B84B;color:#171512;border-radius:6px;padding:1px 6px;font-size:10.5px;font-weight:800;white-space:nowrap;">⚡ дозаполнить</span>' : ''}</div>
         ${leadChatLinksHtml(l, cl, true) ? '<div class="lb-meta">' + leadChatLinksHtml(l, cl, true) + '</div>' : ''}
         ${cl && (cl.segmentId || (cl.tagIds||[]).length) ? '<div>' + crmChipsHtml(cl, true) + '</div>' : ''}
-        <div class="lb-meta">${escapeHtml(l.eventDate ? 'мер-е ' + formatDateText(l.eventDate) + ' · ' : (l.eventMonth && l.eventMonth !== LEAD_MONTH_OPTIONS[0] ? l.eventMonth + ' · ' : ''))}${escapeHtml(l.source||'')} · ${days} дн. в работе</div>
+        <div class="lb-meta">${escapeHtml(l.eventDate ? 'мер-е ' + formatDateText(l.eventDate) + ' · ' : (l.eventMonth && l.eventMonth !== LEAD_MONTH_OPTIONS[0] ? l.eventMonth + ' · ' : ''))}${escapeHtml(accLabel(l.source||''))} · ${days} дн. в работе</div>
         ${l.comment ? `<div class="lb-comment">${escapeHtml(l.comment)}</div>` : ''}
         <div class="lb-sum">${l.revenue ? escapeHtml(formatMoney(l.revenue)) : '<span style="color:var(--ink-soft);">сумма не указана</span>'}${l.kpId ? ' <span title="Есть КП">📝 КП</span>' : ''}${st==='lost' && l.lostReason ? ' <span style="color:var(--danger);">· '+escapeHtml(l.lostReason)+'</span>' : ''}</div>
         ${l.jStage && st !== 'sold' && st !== 'lost' && (!l.statusAt || isoLocalDate(l.statusAt) < JOURNAL_OFF_DATE) ? '<div class="lb-meta" style="color:#7E57A8;" title="Этап, на котором заявка была в Едином журнале до отключения связки">📌 в журнале был этап: <b>' + escapeHtml(l.jStage) + '</b> — перенесите карточку в нужную колонку</div>' : ''}
@@ -19764,7 +19786,7 @@
               <div class="cell">${l.requestDate ? formatDateText(l.requestDate) : '—'}${l.quick?' <span title="Быстрая заявка — дозаполнить" style="background:#E8B84B;border-radius:5px;padding:0 5px;font-size:10.5px;font-weight:800;">⚡</span>':''}${l.hasPhoto?' <span title="Есть фото" style="font-size:12px;">📎</span>':''}${l.contact?'<br><span style="color:var(--ink-soft);font-size:11px;">'+escapeHtml(l.contact)+'</span>':''}</div>
               <div class="cell" style="text-transform:capitalize;">${escapeHtml(weekdayFromDate(l.requestDate))}</div>
               <div class="cell">${escapeHtml(l.eventDate ? formatDateText(l.eventDate) : (l.eventMonth||''))}</div>
-              <div class="cell">${escapeHtml(l.source||'')}</div>
+              <div class="cell">${escapeHtml(accLabel(l.source||''))}</div>
               <div class="cell">${escapeHtml(l.product||'')}</div>
               <div class="cell">${l.location==='offsite'?'Выезд':'В СП'}</div>
               <div class="amount">${l.revenue!==undefined&&l.revenue!==null ? formatMoney(l.revenue) : ''}</div>
@@ -19834,7 +19856,7 @@
               <div class="cell">${x.date ? formatDateText(x.date) : '—'}</div>
               <div class="cell">${escapeHtml(x.masterName||'')}</div>
               <div class="amount">${x.revenue!==undefined&&x.revenue!==null ? formatMoney(x.revenue) : ''}</div>
-              <div class="cell" style="color:var(--ink-soft);font-size:12px;">${x.revenue?`мастер: ${formatMoney(Math.round(x.revenue*itemMasterPct(x.date)/100))}`:''}${x.source?` · ${escapeHtml(x.source)}`:''}${x.certAmount?` · 🎟 сертификатом ${formatMoney(x.certAmount)}`:''}</div>
+              <div class="cell" style="color:var(--ink-soft);font-size:12px;">${x.revenue?`мастер: ${formatMoney(Math.round(x.revenue*itemMasterPct(x.date)/100))}`:''}${x.source?` · ${escapeHtml(accLabel(x.source))}`:''}${x.certAmount?` · 🎟 сертификатом ${formatMoney(x.certAmount)}`:''}</div>
               <div class="reason">${escapeHtml(x.comment||'')}${x.soldBy ? '<div class="who-line">продал(а): ' + escapeHtml(x.soldBy) + (x.soldAt ? ' · ' + escapeHtml(whoWhenTs(x.soldAt)) : '') + '</div>' : ''}</div>
             </div>
           `, x=>x.revenue, false)}
@@ -20215,7 +20237,7 @@
         </div>
         <div class="cell yc-info">
           ${o.categories ? `<div>${o.categories.split(/,\s*/).filter(Boolean).map(c=> `<span class="yc-tag">${escapeHtml(c)}</span>`).join('')}</div>` : ''}
-          <div class="yc-dim">Потратил(а) ${formatMoney(o.spent||0)} · визитов ${o.visits||0}${o.lastVisit ? ' · последний ' + escapeHtml(lgDateDots(String(o.lastVisit).slice(0,10))) : ''}${o.source ? ' · ' + escapeHtml(o.source) : ''}</div>
+          <div class="yc-dim">Потратил(а) ${formatMoney(o.spent||0)} · визитов ${o.visits||0}${o.lastVisit ? ' · последний ' + escapeHtml(lgDateDots(String(o.lastVisit).slice(0,10))) : ''}${o.source ? ' · ' + escapeHtml(accLabel(o.source)) : ''}</div>
           ${o.ycComment ? `<div class="yc-cm" title="${escapeHtml(o.ycComment)}">💬 ${escapeHtml(o.ycComment.length > 160 ? o.ycComment.slice(0,160) + '…' : o.ycComment)}</div>` : ''}
           ${o.writtenBy ? `<div class="yc-dim">${escapeHtml(meta.label)}: ${escapeHtml(o.writtenBy)}${o.writtenAt ? ', ' + formatDateText(o.writtenAt.slice(0,10)) : ''}</div>` : ''}
           ${status==='bought' ? `<div style="font-size:11.5px;color:var(--status-green);font-weight:600;">🛍 ${escapeHtml(linkedEventLabel(o.boughtEventId))}${o.boughtRevenue!==undefined&&o.boughtRevenue!==null?' · '+formatMoney(o.boughtRevenue):''}</div>` : ''}
@@ -20464,7 +20486,7 @@
       <tr style="${r.picked ? '' : 'opacity:.5;'}">
         <td style="padding:4px 6px;"><input type="checkbox" data-dcpick="${escapeHtml(r.id)}" ${r.picked ? 'checked' : ''} title="Учитывать эту продажу"></td>
         <td style="padding:4px 6px;white-space:nowrap;">${escapeHtml(formatDateText(r.date))}<div style="font-size:11px;font-weight:600;color:${r.done?'var(--status-green,#2e7d32)':'var(--ink-soft)'};">${r.done?'✓ состоялось':(r.today?'сегодня':'ещё впереди')}</div></td>
-        <td style="padding:4px 6px;">${escapeHtml(r.title)}<div style="font-size:11px;color:var(--ink-soft);">${escapeHtml(r.status)}${r.source ? ' · ' + escapeHtml(r.source) : ''}${r.contact ? ' · ' + escapeHtml(r.contact) : ''}</div></td>
+        <td style="padding:4px 6px;">${escapeHtml(r.title)}<div style="font-size:11px;color:var(--ink-soft);">${escapeHtml(r.status)}${r.source ? ' · ' + escapeHtml(accLabel(r.source)) : ''}${r.contact ? ' · ' + escapeHtml(r.contact) : ''}</div></td>
         <td style="padding:4px 6px;font-size:12px;white-space:nowrap;">${r.saleDate ? escapeHtml(formatDateText(r.saleDate)) : '<span style="color:var(--ink-soft);">дата не указана</span>'}</td>
         <td style="padding:4px 6px;text-align:right;font-family:var(--font-mono);white-space:nowrap;">${escapeHtml(formatMoney(r.revenue))}</td>
         <td style="padding:4px 6px;text-align:right;font-family:var(--font-mono);font-weight:600;white-space:nowrap;">${escapeHtml(formatMoney(r.amount))}</td>
@@ -22688,6 +22710,12 @@
     const pills = `<div style="display:flex;flex-direction:column;align-items:flex-start;gap:2px;margin:3px 0;font-size:.88em;">${rb > 0 ? rent(st-rb, st) : ''}${main}${ra > 0 ? rent(en, en+ra) : ''}</div>`;
     return pills; // на телефоне тайминг виден сразу, как на компьютере (раньше был свёрнут)
   }
+  // 💬 комментарии гостей (из списка гостей мероприятия) — прямо в карточке «Дня»
+  function dsGuestCommentsHtml(e){
+    const list = (Array.isArray(e.guestList) ? e.guestList : []).filter(g=> g && !g.refunded && String(g.comment||'').trim());
+    if(!list.length) return '';
+    return `<div class="ds-gcm" style="margin:3px 0 2px;padding:4px 7px;background:#FFF6DA;border:1px solid #EAD9A0;border-radius:7px;font-size:.92em;line-height:1.35;overflow-wrap:anywhere;">${list.map(g=> `<div>💬 <b>${escapeHtml((g.name||'').trim() || 'гость')}:</b> ${escapeHtml(String(g.comment).trim())}</div>`).join('')}</div>`;
+  }
   function dsCardHtml(e, warn, fs, spaceTag){
     const remainder = roleCanSeeGuestBalances(state.currentRole) ? eventRemainderTotal(e) : 0;
     const fill = scheduleFillText(e);
@@ -22707,6 +22735,7 @@
           : '<div class="ds-ch" style="color:#8C6A1E;">🙋 Слот: ждём откликов мастеров</div>'; })() : ''}
         ${dsRentalHtml(e)}
         ${_gn ? `<div class="ds-cn" style="font-weight:500;">👥 ${whoLbl('гости')}${escapeHtml(_gn)}</div>` : ''}
+        ${dsGuestCommentsHtml(e)}
         ${eventFormatText(e) ? `<div class="ds-cn" style="font-weight:600;">🎨 ${escapeHtml(eventFormatText(e))}</div>` : ''}
         ${eventSpecLineHtml(e, 'ds-cn')}
         ${priv && e.ageCategory ? `<div class="ds-cn">🎂 ${escapeHtml(e.ageCategory)}</div>` : ''}
@@ -22840,7 +22869,7 @@
         const conflict = inf.n > 1;
         return (rb ? hatch(st - rb, st) : '') + (ra ? hatch(en, en + ra) : '') + `<div class="ds-evt" data-eid="${escapeHtml(e.id)}" data-tdate="${escapeHtml(e.date||'')}" data-tst="${timeToMinutes(e.time)}" data-ten="${timeToMinutes(e.time) + (Number(e.duration)||0)}" title="${escapeHtml((e.title||e.product||'') + ' · ' + e.time + ' · ' + (STATUS_LABEL[e.status||'confirmed']||'') + ((guestNamesText(e)||e.guestName) ? '\nГости: ' + (guestNamesText(e) || e.guestName) : ''))}" style="top:${pct(st)}%;height:${(en-st)/span*100}%;left:${inf.lane/inf.n*100}%;width:${100/inf.n}%;border-left:4px solid ${col};${conflict ? 'outline:2px solid var(--danger);' : ''}">
           <div class="ds-t"><b>${escapeHtml(e.time)}–${ftMinToTime(en)}</b> ${escapeHtml(e.title || e.product || '')}${srBadgeHtml(e, 'xs')}</div>
-          <div class="ds-s">${(e.host||'').trim() ? whoLbl('вед.') + escapeHtml(e.host) : (isPrivateWithoutHost(e) ? '<span style="color:var(--danger);">без ведущего</span>' : '')}${Number(e.guests) ? ' · 👥 ' + Number(e.guests) : ''}${warn[e.id] ? ' · <span style="color:var(--danger);">⚠ перерыв ' + Math.max(0, warn[e.id].gap) + ' мин</span>' : ''}</div></div>`;
+          <div class="ds-s">${(e.host||'').trim() ? whoLbl('вед.') + escapeHtml(e.host) : (isPrivateWithoutHost(e) ? '<span style="color:var(--danger);">без ведущего</span>' : '')}${Number(e.guests) ? ' · 👥 ' + Number(e.guests) : ''}${warn[e.id] ? ' · <span style="color:var(--danger);">⚠ перерыв ' + Math.max(0, warn[e.id].gap) + ' мин</span>' : ''}</div>${dsGuestCommentsHtml(e)}</div>`;
       }).join('');
       const freeHtml = free.map(w=> `<div class="ds-free" data-dsfree="${s.id}|${w[0]}|${w[1]-w[0]}" style="top:${pct(w[0])}%;height:${(w[1]-w[0])/span*100}%;" title="Создать мероприятие в это время">свободно ${ftMinToTime(w[0])}–${ftMinToTime(w[1])}</div>`).join('');
       return `<div class="ds-col${isOff?' ds-offcol':''}">${colHead}
@@ -23395,6 +23424,22 @@
       <div class="lc-head"><div class="lc-a">Клиент</div><div class="lc-b">Менеджер</div><div class="lc-c">Последнее действие</div><div class="lc-d">Следующая задача</div><div class="lc-e">Контроль</div></div>
       ${rows.length ? rows.slice(0, 300).map(row).join('') : '<div style="color:var(--ink-soft);font-size:13px;">Заявок в работе нет.</div>'}`;
   }
+  // 🏷 обязательная метка заявки: насколько клиент выгоден (дек 2026)
+  const LEAD_TIERS = [
+    { key:'poor',  icon:'🪙', label:'Нищие',   hint:'невыгодно продавать: мало человек или маленький бюджет', color:'#8A6A3A', bg:'#F6EEDF' },
+    { key:'rich',  icon:'💎', label:'Богатые', hint:'предлагаем их варианты под запрос',                       color:'#2F6B8F', bg:'#E4F1F8' },
+    { key:'murky', icon:'🌫', label:'Мутные',  hint:'бюджет неизвестен',                                       color:'#6A6A78', bg:'#EEEEF2' },
+  ];
+  function leadTierDef(k){ return LEAD_TIERS.find(t=> t.key === k) || null; }
+  function leadTierChipHtml(l){ const t = leadTierDef(l && l.tier); return t ? `<span title="${escapeHtml(t.label + ' — ' + t.hint)}" style="display:inline-block;font-size:11px;font-weight:700;color:${t.color};background:${t.bg};border-radius:999px;padding:1px 8px;">${t.icon} ${escapeHtml(t.label)}</span>` : `<span title="Не отмечено: нищие / богатые / мутные" style="display:inline-block;font-size:11px;font-weight:700;color:var(--danger);border:1px dashed var(--danger);border-radius:999px;padding:0 7px;">🏷 не отмечено</span>`; }
+  function leadTierFieldHtml(lead){
+    return `<div class="field" id="l-tier-box" style="border:1px solid transparent;border-radius:12px;padding:2px;">
+      <label>Какая это заявка <span style="color:var(--danger);">*</span> <span style="font-weight:400;color:var(--ink-soft);">— обязательно</span></label>
+      <div style="display:flex;flex-direction:column;gap:6px;">${LEAD_TIERS.map(t=> `<label style="display:flex;gap:9px;align-items:flex-start;cursor:pointer;border:1px solid var(--line-strong);border-radius:10px;padding:8px 10px;background:${lead.tier === t.key ? t.bg : '#fff'};font-weight:400;text-transform:none;letter-spacing:0;font-family:inherit;" class="l-tier-opt">
+        <input type="radio" name="l-tier" value="${t.key}" ${lead.tier === t.key ? 'checked' : ''} style="margin-top:3px;width:auto;">
+        <span><b style="color:${t.color};">${t.icon} ${escapeHtml(t.label)}</b> <span style="color:var(--ink-soft);font-size:12.5px;">— ${escapeHtml(t.hint)}</span></span></label>`).join('')}</div>
+    </div>`;
+  }
   function renderLeadModal(lead, isNew){
     return `
       <div class="modal">
@@ -23438,6 +23483,7 @@
               <option value="b2b" ${lead.kind === 'b2b' ? 'selected' : ''}>B2B — компания</option>
             </select>
           </div>
+          ${leadTierFieldHtml(lead)}
           <div class="row2" id="l-b2b-box" style="${lead.kind === 'b2b' ? '' : 'display:none;'}">
             <div class="field"><label>Компания</label><input type="text" id="l-company" value="${escapeHtml(lead.company||'')}" placeholder="Название компании"></div>
             <div class="field"><label>Ниша</label><input type="text" id="l-niche" list="l-niche-dl" value="${escapeHtml(lead.niche||'')}" placeholder="Сфера деятельности">
@@ -23560,6 +23606,10 @@
   }
 
   function attachLeadModalEvents(overlay){
+    overlay.querySelectorAll('input[name="l-tier"]').forEach(r=> r.addEventListener('change', ()=>{
+      overlay.querySelectorAll('.l-tier-opt').forEach(lb=>{ const inp = lb.querySelector('input'); const t = leadTierDef(inp.value); lb.style.background = inp.checked && t ? t.bg : '#fff'; });
+      const box = overlay.querySelector('#l-tier-box'); if(box) box.style.borderColor = 'transparent';
+    }));
     { const ks = overlay.querySelector('#l-kind'); if(ks) ks.addEventListener('change', ()=>{ const on = ks.value === 'b2b'; ['l-b2b-box','l-b2b-hint'].forEach(id=>{ const el = overlay.querySelector('#' + id); if(el) el.style.display = on ? '' : 'none'; }); }); }
     if(state.modal && state.modal.needKpFields){ setTimeout(()=>{ showGapWarningBanner(state.modal.needKpFields); const el = overlay.querySelector(!(state.modal.lead.company||'').trim() ? '#l-company' : (!(state.modal.lead.niche||'').trim() ? '#l-niche' : '#l-revenue')); if(el){ el.style.borderColor = 'var(--danger)'; el.scrollIntoView({block:'center'}); el.focus(); } }, 80); }
     { const oe = overlay.querySelector('#l-open-event'); if(oe) oe.onclick = ()=>{ const id = (overlay.querySelector('#l-event')||{}).value || state.modal.lead.eventId; const ev = state.events.find(e=> e.id === id); if(ev){ state.modal = {type:'event', event:{...ev}, isNew:false, keepAll:true}; render(); } }; }
@@ -23849,6 +23899,8 @@
       if(!lc0.name && !lc0.phone && !lc0.socialRaw){ markInvalid('l-name'); markInvalid('l-phone'); markInvalid('l-social'); }
       if(!sourceVal) markInvalid('l-source');
       if(!kindVal) markInvalid('l-kind');
+      const tierVal = (overlay.querySelector('input[name="l-tier"]:checked') || {}).value || '';
+      if(!tierVal) markInvalid('l-tier-box');
       if(!productVal) markInvalid('l-product');
       if(revenueRaw === '') markInvalid('l-revenue');
       if(!commentVal) markInvalid('l-comment');
@@ -23896,8 +23948,8 @@
       if(leadEventMissing) markInvalid('l-event-search');
       // заказ не выбран — не блокируем, а создаём его автоматически после сохранения заявки и просим дозаполнить
       const leadOrderMissing = false;
-      if(!dateVal || (!lc0.name && !lc0.phone && !lc0.socialRaw) || !sourceVal || !kindVal || !productVal || revenueRaw==='' || !commentVal || saleDateMissing || leadEventMissing || leadOrderMissing){
-        showGapWarningBanner(leadEventMissing ? 'Заявка отмечена как «Продано» — выберите мероприятие, которое из неё создано.' : leadOrderMissing ? 'Заявка отмечена как «Продано» — выберите заказ, который из неё создан.' : saleDateMissing ? 'Заявка отмечена как «Продано» — укажите дату продажи.' : 'Заполните все поля перед сохранением заявки — включая номер/ник гостя и комментарий.');
+      if(!dateVal || (!lc0.name && !lc0.phone && !lc0.socialRaw) || !sourceVal || !kindVal || !tierVal || !productVal || revenueRaw==='' || !commentVal || saleDateMissing || leadEventMissing || leadOrderMissing){
+        showGapWarningBanner((!tierVal && dateVal && (lc0.name || lc0.phone || lc0.socialRaw) && sourceVal && kindVal && productVal && revenueRaw !== '' && commentVal) ? 'Отметьте, какая это заявка: 🪙 нищие, 💎 богатые или 🌫 мутные.' : leadEventMissing ? 'Заявка отмечена как «Продано» — выберите мероприятие, которое из неё создано.' : leadOrderMissing ? 'Заявка отмечена как «Продано» — выберите заказ, который из неё создан.' : saleDateMissing ? 'Заявка отмечена как «Продано» — укажите дату продажи.' : 'Заполните все поля перед сохранением заявки — включая номер/ник гостя и комментарий.');
         if(firstInvalid && firstInvalid.scrollIntoView) firstInvalid.scrollIntoView({block:'center', behavior:'smooth'});
         return;
       }
@@ -23929,6 +23981,7 @@
         promo: promoVal,
         owner: state.modal.lead.owner || leadOwnerNow(),
         kind: kindVal,
+        tier: tierVal,
         company: kindVal === 'b2b' ? companyVal : (state.modal.lead.company || ''),
         niche: kindVal === 'b2b' ? nicheVal : (state.modal.lead.niche || ''),
         jStage: state.modal.lead.jStage || '',
@@ -24037,7 +24090,7 @@
           <div class="field">
             <label>Источник оплаты</label>
             <select id="is-source">
-              ${SALE_PAYMENT_ACCOUNTS.map(a=>`<option value="${escapeHtml(a)}" ${(itemSale.source||SALE_PAYMENT_ACCOUNTS[0])===a?'selected':''}>${escapeHtml(a)}</option>`).join('')}
+              ${SALE_PAYMENT_ACCOUNTS.map(a=>`<option value="${escapeHtml(a)}" ${(itemSale.source||SALE_PAYMENT_ACCOUNTS[0])===a?'selected':''}>${escapeHtml(accLabel(a))}</option>`).join('')}
             </select>
           </div>
           <div class="field">
@@ -24461,6 +24514,7 @@
             <input type="hidden" id="or-cost-source" value="${order.costSource==='master'?'master':'studio'}">
           </div>
           <div id="or-split-preview" style="font-size:13px;font-family:var(--font-mono);color:var(--ink-soft);"></div>
+          ${!isNew && !['master','hostess'].includes(state.currentRole) ? orderCostBlockHtml(order) : ''}
           ${payerFieldHtml('or', order)}
           ${!isNew && state.currentRole !== 'master' && state.currentRole !== 'hostess' ? `<div class="field" id="or-legal-acts" style="display:${order.payerType === 'legal' ? 'flex' : 'none'};gap:8px;flex-wrap:wrap;margin-top:-6px;">
             <button type="button" class="btn lg-go" id="or-legal-gen">📄 Договор / счёт / акт</button>
@@ -25077,7 +25131,7 @@
     const evBookFixable = evBook.filter(x=> x.m.auto);
     const dupPays = state.events.filter(e=> e.date && e.date.startsWith(ym)).map(e=> ({ e, d: findDupPayments(e) })).filter(x=> x.d.length);
 
-    const incLine = (i, extra)=> `<div class="stat-row" style="font-size:12.5px;"><div style="flex:1;"><span data-rc-inc="${escapeHtml(i.id)}" style="cursor:pointer;text-decoration:underline dotted;">${escapeHtml(formatDateText(i.date))} · ${escapeHtml(mon(num(i.amount)))} · ${escapeHtml(i.product||'')} · ${escapeHtml(i.account||'')}</span><div style="color:var(--ink-soft);font-size:11.5px;">${escapeHtml((i.comment||'').replace(/\n/g,' '))}</div></div>${extra||''}</div>`;
+    const incLine = (i, extra)=> `<div class="stat-row" style="font-size:12.5px;"><div style="flex:1;"><span data-rc-inc="${escapeHtml(i.id)}" style="cursor:pointer;text-decoration:underline dotted;">${escapeHtml(formatDateText(i.date))} · ${escapeHtml(mon(num(i.amount)))} · ${escapeHtml(i.product||'')} · ${escapeHtml(accLabel(i.account||''))}</span><div style="color:var(--ink-soft);font-size:11.5px;">${escapeHtml((i.comment||'').replace(/\n/g,' '))}</div></div>${extra||''}</div>`;
     const flagBtn = i=> owner ? `<button class="btn btn-ghost" data-rc-flag="${escapeHtml(i.id)}" style="padding:2px 8px;font-size:11.5px;">не считать в выручку</button>` : '';
     const unflagBtn = i=> owner ? `<button class="btn btn-ghost" data-rc-unflag="${escapeHtml(i.id)}" style="padding:2px 8px;font-size:11.5px;">считать в выручке</button>` : '';
     const block = (title, count, body, openAlways)=> `<details ${count && openAlways ? 'open' : ''} style="border:1px solid var(--line-strong);border-radius:8px;padding:8px 12px;margin-bottom:8px;"><summary style="cursor:pointer;font-weight:600;font-size:13.5px;">${title} <span style="color:${count?'var(--status-red)':'var(--status-green)'};">${count ? '— '+count : '— ✓ нет'}</span></summary><div style="margin-top:8px;">${body||''}</div></details>`;
@@ -25156,7 +25210,7 @@
         ${row('Маркетинг: оплачено в Книге', mon(expCat('Маркетинг')), 'в расчёте прибыли к этому прибавлены изделия для маркетинга и ЗП за промо-мероприятия (их вычли из «ЗП мастеров», чтобы не задвоить)')}
         ${row('Прочие расходы Книги (в расчёте прибыли)', mon(np.npOtherLedgerCost))}
       </div>
-      ${block('Возможные дубли в расходах (одна дата, сумма, категория, комментарий)', expDups.length, expDups.map(g=> g.map(e=> `<div class="stat-row" style="font-size:12.5px;"><div style="flex:1;">${escapeHtml(formatDateText(e.date))} · ${escapeHtml(mon(num(e.amount)))} · ${escapeHtml(e.category||'')} · ${escapeHtml(e.source||'')}<div style="color:var(--ink-soft);font-size:11.5px;">${escapeHtml((e.comment||''))}</div></div></div>`).join('') + '<hr style="border:none;border-top:1px dashed var(--line);margin:6px 0;">').join(''), false)}
+      ${block('Возможные дубли в расходах (одна дата, сумма, категория, комментарий)', expDups.length, expDups.map(g=> g.map(e=> `<div class="stat-row" style="font-size:12.5px;"><div style="flex:1;">${escapeHtml(formatDateText(e.date))} · ${escapeHtml(mon(num(e.amount)))} · ${escapeHtml(e.category||'')} · ${escapeHtml(accLabel(e.source||''))}<div style="color:var(--ink-soft);font-size:11.5px;">${escapeHtml((e.comment||''))}</div></div></div>`).join('') + '<hr style="border:none;border-top:1px dashed var(--line);margin:6px 0;">').join(''), false)}
     `;
   }
   // ==================== «Закрытие дня» ====================
@@ -25561,6 +25615,83 @@
     const txt = sameDay ? hhmm : pad(d.getDate())+'.'+pad(d.getMonth()+1)+' '+hhmm;
     return `<div title="Время внесения в программу" style="width:86px;flex:none;font-size:11px;color:var(--ink-soft);font-family:var(--font-mono);">🕒 ${txt}</div>`;
   }
+  // 💵 Кассовый отчёт за день (неделю/месяц): на начало → приход → расход → на конец + ВСЕ операции наличными по времени.
+  // Считается из тех же записей, что и остаток кассы (cashOnHandAsOf), поэтому «начало + приход − расход = конец» всегда сходится:
+  // сюда входят и продажи/закупки, и уход в сейф, инкассации, взятое из сейфа в кассу, и ручные исправления остатка.
+  function cashDayOps(from, to){
+    const inR = (d)=> !!d && d >= from && d <= to;
+    const ops = [];
+    const evTitle = (id)=>{ const e = id && state.events.find(x=> x.id === id); return e ? ((e.time ? e.time + ' ' : '') + (e.title || 'мероприятие')) : ''; };
+    state.incomes.filter(i=> i.account === 'Наличные' && inR(i.date)).forEach(i=>{
+      let what = i.safeTransfer ? '🔐 Из сейфа в кассу' : (i.eventId ? '🎨 Оплата · ' + evTitle(i.eventId) : (i.product || i.operation || 'Доход'));
+      let guest = '';
+      try{ if(i.eventId && i.paymentId){ const ev = state.events.find(x=> x.id === i.eventId); const pmt = ev && (ev.payments||[]).find(x=> x.id === i.paymentId); const g = pmt && pmt.guestId ? (ev.guestList||[]).find(x=> x.id === pmt.guestId) : null; if(g && g.name) guest = g.name; } }catch(e){}
+      ops.push({ kind:'in', rec:i, date:i.date, at: recordEnteredAt(i), amount: Number(i.amount)||0, what, note: [guest, i.comment].filter(Boolean).join(' · '), by: i.createdBy || i.responsible || '' });
+    });
+    state.expenses.filter(e=> e.source === 'Наличные' && inR(e.date)).forEach(e=>{
+      const t = e.safeTransferType;
+      const what = t === 'deposit' ? '🔐 Убрано в сейф' : (t === 'collection' ? '🏦 Инкассация' : (e.category || 'Расход'));
+      const note = (e.category === 'Зарплата' && state.currentRole !== 'owner') ? 'выплата сотруднику' : (e.rawComment || e.comment || '');
+      ops.push({ kind:'out', rec:e, date:e.date, at: recordEnteredAt(e), amount: Number(e.amount)||0, what, note, by: e.responsible || e.createdBy || '' });
+    });
+    (state.cashAdjustments||[]).filter(x=> x.account === 'cash' && inR(x.date)).forEach(x=>{
+      const v = Number(x.amount)||0;
+      ops.push({ kind: v >= 0 ? 'in' : 'out', adj:true, rec:x, date:x.date, at: recordEnteredAt(x), amount: Math.abs(v), what: x.kind === 'recount' ? '🧮 Исправление остатка (пересчёт)' : '✏️ Ручная запись', note: x.comment || '', by: x.by || '' });
+    });
+    ops.sort((p, q)=> p.date.localeCompare(q.date) || ((p.at ? p.at.getTime() : 0) - (q.at ? q.at.getTime() : 0)));
+    return ops;
+  }
+  function cashDayReportHtml(range, period, dateLabel){
+    const start = cashOnHandAsOf(shiftDateStr(range.from, -1));
+    const end = cashOnHandAsOf(range.to);
+    const ops = cashDayOps(range.from, range.to);
+    const inSum = ops.filter(o=> o.kind === 'in').reduce((s,o)=> s + o.amount, 0);
+    const outSum = ops.filter(o=> o.kind === 'out').reduce((s,o)=> s + o.amount, 0);
+    const diff = Math.round((start + inSum - outSum - end) * 100) / 100;
+    const pw = period === 'day' ? 'дня' : (period === 'week' ? 'недели' : 'месяца');
+    const card = (icon, label, val, color, extra)=> `<div class="summary-card" style="${extra||''}"><div class="num" style="font-size:21px;${color ? 'color:' + color + ';' : ''}">${val}</div><div class="label">${icon} ${label}</div></div>`;
+    let bal = start;
+    const fmtAt = (o)=> o.at ? (period === 'day' || fmtDate(o.at) === o.date ? pad(o.at.getHours()) + ':' + pad(o.at.getMinutes()) : pad(o.at.getDate()) + '.' + pad(o.at.getMonth()+1) + ' ' + pad(o.at.getHours()) + ':' + pad(o.at.getMinutes())) : '—';
+    const rows = ops.map(o=>{
+      bal += o.kind === 'in' ? o.amount : -o.amount;
+      return `<tr class="cdr-row ${o.kind}">
+        ${period !== 'day' ? `<td class="cdr-d">${escapeHtml(o.date.slice(8,10) + '.' + o.date.slice(5,7))}</td>` : ''}
+        <td class="cdr-t" title="Когда внесено в программу">${escapeHtml(fmtAt(o))}</td>
+        <td class="cdr-w"><b>${escapeHtml(o.what)}</b>${o.note ? `<div class="cdr-n">${escapeHtml(o.note)}</div>` : ''}${o.by ? `<div class="cdr-n">👤 ${escapeHtml(o.by)}</div>` : ''}</td>
+        <td class="cdr-in">${o.kind === 'in' ? '+' + formatMoney(o.amount) : ''}</td>
+        <td class="cdr-out">${o.kind === 'out' ? '−' + formatMoney(o.amount) : ''}</td>
+        <td class="cdr-b">${formatMoney(bal)}</td></tr>`;
+    }).join('');
+    return `<style>
+      .cdr-cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-bottom:8px;} @media(max-width:700px){.cdr-cards{grid-template-columns:repeat(2,minmax(0,1fr));}}
+      .cdr-formula{font-size:13px;margin:0 0 12px;padding:8px 12px;border-radius:10px;background:#F4F1E6;font-family:var(--font-mono);}
+      .cdr-table{width:100%;border-collapse:collapse;font-size:13px;} .cdr-table th{font-size:11px;text-transform:uppercase;letter-spacing:.4px;color:var(--ink-soft);text-align:left;padding:6px 8px;border-bottom:2px solid var(--line-strong);}
+      .cdr-table td{padding:7px 8px;border-bottom:1px solid var(--line);vertical-align:top;} .cdr-table .cdr-n{font-size:11.5px;color:var(--ink-soft);font-weight:400;}
+      .cdr-t,.cdr-d{font-family:var(--font-mono);font-size:12px;color:var(--ink-soft);white-space:nowrap;width:1%;}
+      .cdr-in,.cdr-out,.cdr-b{font-family:var(--font-mono);white-space:nowrap;text-align:right;width:1%;}
+      .cdr-in{color:var(--status-green);font-weight:700;} .cdr-out{color:var(--status-red);font-weight:700;} .cdr-b{color:var(--ink-soft);}
+      .cdr-row.in{background:rgba(78,138,58,.04);} .cdr-row.out{background:rgba(180,60,40,.035);}
+      .cdr-edge td{background:#F4F1E6;font-weight:700;}
+      @media(max-width:600px){ .cdr-table .cdr-b{display:none;} }
+    </style>
+    <div class="analytics-section" style="margin-bottom:16px;">
+      <h4 style="margin-top:0;">💵 Касса — ${escapeHtml(dateLabel)}</h4>
+      <div class="cdr-cards">
+        ${card('🌅', 'На начало ' + pw, formatMoney(start), '', 'border-left:4px solid #C9B27A;')}
+        ${card('➕', 'Приход наличными', '+' + formatMoney(inSum), 'var(--status-green)')}
+        ${card('➖', 'Расход наличными', '−' + formatMoney(outSum), 'var(--status-red)')}
+        ${card('🌙', 'На конец ' + pw, formatMoney(end), '', 'border-left:4px solid var(--accent);')}
+      </div>
+      <div class="cdr-formula">${formatMoney(start)} + ${formatMoney(inSum)} − ${formatMoney(outSum)} = <b>${formatMoney(end)}</b>${diff ? ` <span style="color:var(--status-red);font-weight:700;">⚠ не сходится на ${formatMoney(Math.abs(diff))} — сообщите руководителю</span>` : ' <span style="color:var(--status-green);">✓ сходится</span>'}</div>
+      <div style="font-size:11.5px;color:var(--ink-soft);margin-bottom:8px;">Все операции наличными по времени внесения: оплаты гостей, продажи, расходы из кассы, уход в сейф, инкассации и ручные исправления. Справа — сколько стало в кассе после каждой операции.</div>
+      <div style="overflow-x:auto;"><table class="cdr-table">
+        <tr>${period !== 'day' ? '<th>Дата</th>' : ''}<th>Время</th><th>Операция</th><th style="text-align:right;">Приход</th><th style="text-align:right;">Расход</th><th style="text-align:right;">В кассе</th></tr>
+        <tr class="cdr-edge">${period !== 'day' ? '<td></td>' : ''}<td></td><td>🌅 На начало ${pw}</td><td></td><td></td><td class="cdr-b" style="color:var(--ink);">${formatMoney(start)}</td></tr>
+        ${rows || `<tr><td colspan="${period !== 'day' ? 6 : 5}" style="color:var(--ink-soft);padding:12px 8px;">Операций наличными ${period === 'day' ? 'за этот день' : 'за этот период'} не было.</td></tr>`}
+        <tr class="cdr-edge">${period !== 'day' ? '<td></td>' : ''}<td></td><td>🌙 На конец ${pw}</td><td class="cdr-in">+${formatMoney(inSum)}</td><td class="cdr-out">−${formatMoney(outSum)}</td><td class="cdr-b" style="color:var(--ink);">${formatMoney(end)}</td></tr>
+      </table></div>
+    </div>`;
+  }
   function renderCashboxView(){
     if(!state.cashboxDate) state.cashboxDate = todayStr();
     const selDate = state.cashboxDate;
@@ -25718,11 +25849,7 @@
       ${nowBlock}
       ${navHtml}
       <div style="font-size:11.5px;color:var(--ink-soft);margin:-8px 0 14px;">Все движения наличных и сейфа записываются в общую «Книгу» — записи помечены категорией/счётом «Сейф» и видны старшему администратору и руководителю там же.</div>
-      <div class="analytics-summary" style="margin-bottom:16px;">
-        <div class="summary-card"><div class="num" style="font-size:20px;color:var(--status-green);">${formatMoney(dayIncomeTotal)}</div><div class="label">Доходы наличными ${periodWord}</div></div>
-        <div class="summary-card"><div class="num" style="font-size:20px;color:var(--status-red);">${formatMoney(dayExpenseTotal)}</div><div class="label">Расходы наличными ${periodWord}</div></div>
-        <div class="summary-card" style="border-left:4px solid ${overThreshold?'var(--status-red)':'var(--status-green)'};"><div class="num" style="font-size:20px;">${overThreshold?'⚠️ ':''}${formatMoney(cashBalance)}</div><div class="label">Остаток наличных${cbPeriod==='day'?'':' на конец периода'}</div></div>
-      </div>
+      ${cashDayReportHtml(cbRange, cbPeriod, dateLabel)}
       ${cbPeriod !== 'day' ? `
       <div class="analytics-section" style="margin-bottom:16px;">
         <h4>Итоги периода <span style="font-size:11px;color:var(--ink-soft);font-weight:400;">${escapeHtml(dateLabel)}</span></h4>
@@ -25737,32 +25864,6 @@
           <span class="daily-alert-item">⚠️ Остаток наличных превышает ${formatMoney(CASHBOX_SAFE_THRESHOLD)} — уберите лишнее в сейф</span>
         </div>
       ` : ''}
-
-      <div class="analytics-section">
-        <h4>Доходы наличными — ${escapeHtml(dateLabel)}</h4>
-        ${dayIncomes.length ? dayIncomes.slice().sort((a,b)=>(b.date||'').localeCompare(a.date||'')).map(i=>`
-          <div class="stat-row">
-            ${cbPeriod!=='day' ? `<div class="stat-label" style="width:90px;font-size:12px;">${escapeHtml(formatDateText(i.date))}</div>` : ''}
-            ${entryStampHtml(i)}
-            <div class="stat-label" style="width:140px;">${escapeHtml(i.product || i.operation || 'доход')}</div>
-            <div style="flex:1;font-size:12.5px;">${escapeHtml(i.comment||'')}</div>
-            <div style="font-family:var(--font-mono);font-size:12.5px;color:var(--status-green);">+${formatMoney(i.amount)}</div>
-          </div>
-        `).join('') : `<div style="color:var(--ink-soft);font-size:13px;">Наличных поступлений за этот период не было.</div>`}
-      </div>
-
-      <div class="analytics-section">
-        <h4>Расходы наличными — ${escapeHtml(dateLabel)}</h4>
-        ${dayExpenses.length ? dayExpenses.slice().sort((a,b)=>(b.date||'').localeCompare(a.date||'')).map(e=>`
-          <div class="stat-row">
-            ${cbPeriod!=='day' ? `<div class="stat-label" style="width:90px;font-size:12px;">${escapeHtml(formatDateText(e.date))}</div>` : ''}
-            ${entryStampHtml(e)}
-            <div class="stat-label" style="width:140px;">${escapeHtml(e.category||'расход')}</div>
-            <div style="flex:1;font-size:12.5px;">${escapeHtml((e.category==='Зарплата' && state.currentRole!=='owner') ? 'выплата сотруднику' : (e.comment||''))}</div>
-            <div style="font-family:var(--font-mono);font-size:12.5px;color:var(--status-red);">−${formatMoney(e.amount)}</div>
-          </div>
-        `).join('') : `<div style="color:var(--ink-soft);font-size:13px;">Наличных расходов за этот период не было.</div>`}
-      </div>
 
       <div class="analytics-section">
         <h4>Сейф — сейчас в сейфе: ${formatMoney(safeBalance)}</h4>
@@ -27347,7 +27448,7 @@
 
     // 1. Есть в банке, нет в Книге — поступления
     const s1 = res.bankOnlyIn.map(r=>{
-      const sugg = (r.sugg||[]).map(i=> `<button class="btn btn-ghost" data-tk-switch-inc="${i.id}" data-acc="Точка" title="${tkIncLabel(i)}" style="border-color:#9FB37A;">🔁 Это «${tkIncLabel(i).slice(0,40)}» (${tkD(i.date)}, ${escapeHtml(i.account||'')}) — сменить на Точку</button>`).join('');
+      const sugg = (r.sugg||[]).map(i=> `<button class="btn btn-ghost" data-tk-switch-inc="${i.id}" data-acc="Точка" title="${tkIncLabel(i)}" style="border-color:#9FB37A;">🔁 Это «${tkIncLabel(i).slice(0,40)}» (${tkD(i.date)}, ${escapeHtml(accLabel(i.account||''))}) — сменить на Точку</button>`).join('');
       const yc = tkIsYclients(r);
       return tkRow(r.date, `<span style="color:var(--status-green);">+ ${tkMoney(r.amount)}</span>`, tkBankText(r) + (r.acq ? '<span class="tk-pill">эквайринг</span>' : '') + (r.com ? `<span class="tk-pill">комиссия ${tkMoney(r.com)}</span>` : ''),
         sugg + (yc ? `<button class="btn btn-ghost" data-tk-add-yc="${escapeHtml(r.k)}">➕ Записать как выплату YCLIENTS (не выручка)</button>` : '') + `<button class="btn btn-ghost" data-tk-add-inc="${escapeHtml(r.k)}">➕ Внести доход в Книгу</button>` + tkIgnoreSel(r.k), sugg ? '#9FB37A' : 'var(--status-red)');
@@ -27368,7 +27469,7 @@
     }).join('');
     // 4. Списания из банка, которых нет в расходах
     const s4 = res.bankOnlyOut.map(r=>{
-      const sugg = (r.sugg||[]).map(x=> `<button class="btn btn-ghost" data-tk-switch-exp="${x.id}" data-src="Точка" style="border-color:#9FB37A;">🔁 Это «${tkExpLabel(x).slice(0,40)}» (${tkD(x.date)}, ${escapeHtml(x.source||'')}) — сменить на Точку</button>`).join('');
+      const sugg = (r.sugg||[]).map(x=> `<button class="btn btn-ghost" data-tk-switch-exp="${x.id}" data-src="Точка" style="border-color:#9FB37A;">🔁 Это «${tkExpLabel(x).slice(0,40)}» (${tkD(x.date)}, ${escapeHtml(accLabel(x.source||''))}) — сменить на Точку</button>`).join('');
       return tkRow(r.date, `<span style="color:var(--status-red);">− ${tkMoney(r.abs)}</span>`, tkBankText(r), sugg + `<button class="btn btn-ghost" data-tk-add-exp="${escapeHtml(r.k)}">➕ Внести расход в Книгу</button>` + tkIgnoreSel(r.k), sugg ? '#9FB37A' : 'var(--status-red)');
     }).join('');
     // 5. Расходы со счёта Точка, которых нет в выписке
@@ -27646,7 +27747,7 @@
               <div class="cell">${i.date ? formatDateText(i.date) : '—'}</div>
               <div class="cell">${escapeHtml(i.operation||'')}</div>
               <div class="cell">${escapeHtml(i.product||'')}</div>
-              <div class="cell">${escapeHtml(i.account||'')}${i.viaYuklient?' <span style="color:var(--ink-soft);font-size:11px;">· Юклиент</span>':''}${isYclientsPayoutIncome(i)?' <span style="color:var(--ink-soft);font-size:11px;" title="Не входит в выручку: деньги уже учтены в другом месте">· не в выручке</span>':''}</div>
+              <div class="cell">${escapeHtml(accLabel(i.account||''))}${i.viaYuklient?' <span style="color:var(--ink-soft);font-size:11px;">· Юклиент</span>':''}${isYclientsPayoutIncome(i)?' <span style="color:var(--ink-soft);font-size:11px;" title="Не входит в выручку: деньги уже учтены в другом месте">· не в выручке</span>':''}</div>
               <div class="amount">${i.amount!==undefined&&i.amount!==null ? formatMoney(i.amount) : ''}</div>
               <div class="reason">${i.eventId ? '🔗 '+escapeHtml(linkedEventLabel(i.eventId))+(i.comment?' · ':'') : ''}${escapeHtml(i.comment||'')}${bookAuthorHtml(i)}</div>
             </div>
@@ -27715,7 +27816,7 @@
             <div class="expense-row" data-eid="${e.id}">
               <div class="cell">${e.date ? formatDateText(e.date) : '—'}${expenseShiftedToOtherMonth(e) ? `<div style="font-size:10.5px;color:var(--ink-soft);">за ${MONTHS[parseInt(expenseAccrualDate(e).slice(5,7),10)-1].toLowerCase()}</div>` : ''}</div>
               <div class="cell">${escapeHtml(e.category||'')}${(isOwner && e.category==='Зарплата') ? ` · ${escapeHtml(salaryWho(e))}` : ''}${(e.receiptIds&&e.receiptIds.length)?` <span title="Приложен чек">📎</span>`:''}${e.ownerOnly?' <span title="Из «Ручные расходы» — редактируется там, видно только владельцу" style="opacity:.55;">🔒</span>':''}${e.category==='Материалы'&&e.direction?'<br><span style="color:var(--ink-soft);font-size:11px;">'+escapeHtml(e.direction)+'</span>':''}${e.category==='Зарплата'&&e.master?'<br><span style="color:var(--ink-soft);font-size:11px;">'+escapeHtml(e.master)+'</span>':''}</div>
-              <div class="cell">${escapeHtml(e.source||'')}</div>
+              <div class="cell">${escapeHtml(accLabel(e.source||''))}</div>
               <div class="amount">${e.amount!==undefined&&e.amount!==null ? formatMoneyPrecise(e.amount) : ''}</div>
               <div class="cell">${escapeHtml(e.responsible||'')}</div>
               <div class="comment">${escapeHtml(e.comment||'')}${bookAuthorHtml(e)}</div>
@@ -27770,7 +27871,7 @@
                 <td>${escapeHtml(e.comment || '')}${e.direction ? `<div style="font-size:11px;color:var(--ink-soft);">${escapeHtml(e.direction)}</div>` : ''}${(!e.comment && !e.direction) ? '<span style="color:var(--ink-soft);">без комментария</span>' : ''}${(e.receiptIds&&e.receiptIds.length)?' <span title="Приложен чек">📎</span>':''}</td>
                 <td style="white-space:nowrap;font-family:var(--font-mono);">${e.amount!==undefined&&e.amount!==null ? formatMoneyPrecise(e.amount) : ''}</td>
                 <td>${escapeHtml(e.responsible || '')}${(e.createdBy || e.author) && (e.createdBy || e.author) !== e.responsible ? `<div style="font-size:11px;color:var(--ink-soft);">внёс(ла): ${escapeHtml(e.createdBy || e.author)}</div>` : ''}</td>
-                <td>${escapeHtml(e.source || '')}</td></tr>`).join('')}
+                <td>${escapeHtml(accLabel(e.source || ''))}</td></tr>`).join('')}
             </table>
             <div style="font-size:11.5px;color:var(--ink-soft);margin-top:4px;">${list.length} ${list.length===1?'покупка':(list.length<5?'покупки':'покупок')} за ${escapeHtml(periodLabel || 'период')} · нажмите на строку, чтобы открыть расход</div>
           </div>` : ''}`; }).join('')}
@@ -27944,7 +28045,7 @@
           <div class="field">
             <label>Счёт</label>
             <select id="i-account">
-              ${INCOME_ACCOUNTS.map(a=>`<option value="${escapeHtml(a)}" ${income.account===a?'selected':''}>${escapeHtml(a)}</option>`).join('')}
+              ${INCOME_ACCOUNTS.map(a=>`<option value="${escapeHtml(a)}" ${income.account===a?'selected':''}>${escapeHtml(accLabel(a))}</option>`).join('')}
             </select>
           </div>
           <div class="field" style="display:flex;align-items:center;gap:8px;">
@@ -28320,7 +28421,7 @@
             <div class="field">
               <label>Источник</label>
               <select id="ex-source">
-                ${EXPENSE_SOURCES.map(s=>`<option value="${escapeHtml(s)}" ${expense.source===s?'selected':''}>${escapeHtml(s)}</option>`).join('')}
+                ${EXPENSE_SOURCES.map(s=>`<option value="${escapeHtml(s)}" ${expense.source===s?'selected':''}>${escapeHtml(accLabel(s))}</option>`).join('')}
               </select>
             </div>
             <div class="field">
@@ -28342,6 +28443,11 @@
             <input type="hidden" id="ex-event" value="${expense.eventId||''}">
             <div style="font-size:11.5px;color:var(--ink-soft);margin-top:6px;">Кроме категории «Зарплата» — сумма автоматически добавится в себестоимость привязанного мероприятия.</div>
           </div>
+          ${(state.orders||[]).length ? `<div class="field">
+            <label>Привязать к заказу <span style="font-weight:400;color:var(--ink-soft);">— необязательно</span></label>
+            <select id="ex-order">${orderSelectOptsHtml(expense.orderId || '')}</select>
+            <div style="font-size:11.5px;color:var(--ink-soft);margin-top:6px;">Расход попадёт в «Себестоимость заказа» — видно в карточке заказа.</div>
+          </div>` : ''}
           <div class="field">
             <label>Комментарий <span style="font-weight:400;color:var(--ink-soft);">— необязательно</span></label>
             <textarea id="ex-comment" placeholder="Доп. детали...">${escapeHtml(expense.comment||'')}</textarea>
@@ -28562,8 +28668,10 @@
         amount: Math.round(Number(amountRaw) * 100) / 100, // округляем только до копеек, а не до целых рублей
         responsible: responsibleVal,
         eventId: overlay.querySelector('#ex-event').value || '',
+        orderId: (overlay.querySelector('#ex-order') || {}).value || previousExpense.orderId || '',
         comment: commentVal,
       };
+      if(overlay.querySelector('#ex-order')) updated.orderId = overlay.querySelector('#ex-order').value || '';
       // отметка «Выдано» (половина месяца) не должна теряться при правке расхода — иначе выдача снова станет «невыданной»
       if(categoryVal==='Зарплата' && previousExpense.salaryPayHalf && previousExpense.salaryPayYm){
         updated.salaryPayHalf = previousExpense.salaryPayHalf; updated.salaryPayYm = previousExpense.salaryPayYm;
@@ -28662,6 +28770,7 @@
               <textarea id="gc-text" rows="3" placeholder="Например:&#10;Арт-свидание&#10;«Керамика»">${escapeHtml(g.text||'')}</textarea>
               <div style="font-size:11px;color:var(--ink-soft);margin-top:4px;">Каждая строка — с новой строки, как напишете — так и будет на сертификате.</div>
             </div>
+            ${(g.purpose||'sale') !== 'marketing' && certSeriesParts(g.number) ? certSeriesBoxHtml(g.number, 'gc-series-box') : `<div id="gc-series-box" style="display:none;"></div>`}
             <div class="field">
               <label>Номер сертификата</label>
               <input type="text" id="gc-number" value="${escapeHtml(String(g.number||''))}" placeholder="Например: 42">
@@ -28699,7 +28808,7 @@
               <div class="field" id="gc-account-field" style="display:${(g.purpose||'sale')==='sale'?'block':'none'};">
                 <label>Способ оплаты</label>
                 <select id="gc-account">
-                  ${SALE_PAYMENT_ACCOUNTS.map(a=>`<option value="${escapeHtml(a)}" ${(g.account||'Точка')===a?'selected':''}>${escapeHtml(a)}</option>`).join('')}
+                  ${SALE_PAYMENT_ACCOUNTS.map(a=>`<option value="${escapeHtml(a)}" ${(g.account||'Точка')===a?'selected':''}>${escapeHtml(accLabel(a))}</option>`).join('')}
                 </select>
               </div>
               <div class="field">
@@ -28735,12 +28844,21 @@
     const saveHintEl = overlay.querySelector('#gc-save-hint');
     const saveStatusEl = overlay.querySelector('#gc-save-status');
 
+    if(numberEl) numberEl.addEventListener('input', ()=>{ const box = overlay.querySelector('#gc-series-box'); if(!box) return; const b = box.querySelector('[data-series-num]'); if(b) b.textContent = numberEl.value; if(b) box.style.display = certSeriesParts(numberEl.value) ? 'flex' : 'none'; });
     overlay.querySelectorAll('[data-gcpurpose]').forEach(opt=>{
       opt.addEventListener('click', ()=>{
         overlay.querySelectorAll('[data-gcpurpose]').forEach(o=>o.classList.remove('active'));
         opt.classList.add('active');
         purposeEl.value = opt.dataset.gcpurpose;
         const isSale = purposeEl.value === 'sale';
+        if(!state.modal.giftCert.certId){
+          if(!isSale){ if(certSeriesParts(numberEl.value)) numberEl.value = ''; numberEl.placeholder = 'Маркетинговый — номер впишите вручную'; }
+          else if(!numberEl.value.trim()) numberEl.value = nextCertNumber();
+          state.modal.giftCert.number = numberEl.value;
+          const box = overlay.querySelector('#gc-series-box');
+          if(box){ const show = isSale && certSeriesParts(numberEl.value); if(show && !box.querySelector('[data-series-num]')) box.outerHTML = certSeriesBoxHtml(numberEl.value, 'gc-series-box'); else { box.style.display = show ? 'flex' : 'none'; const b = box.querySelector('[data-series-num]'); if(b) b.textContent = numberEl.value; } }
+          try{ redraw(); }catch(e){}
+        }
         if(accountFieldEl) accountFieldEl.style.display = isSale ? 'block' : 'none';
         if(amountLabelEl) amountLabelEl.textContent = isSale ? 'Сумма выручки (₽)' : 'Номинал сертификата (₽)';
         if(saveHintEl) saveHintEl.textContent = isSale
@@ -28972,6 +29090,7 @@
         </div>
         <div class="modal-body">
           ${!isNew ? `<div style="margin:-4px 0 10px;">${whoLineHtml([{ icon:'🎟', verb:'продал(а)', by: cert.soldBy || '— не записано', at: cert.soldAt }, ...(cert.redemptions||[]).filter(r=> r && r.by).map(r=> ({ icon:'✂', verb:'списал(а) ' + formatMoney(r.amount||0) + ':', by: r.by, at: r.at }))])}</div>` : ''}
+          ${isNew && (cert.purpose||'sale') !== 'marketing' && certSeriesParts(cert.number) ? certSeriesBoxHtml(cert.number, 'c-series-box') : ''}
           <div class="field">
             <label>Номер</label>
             <input type="text" id="c-number" value="${escapeHtml(String(cert.number!==undefined&&cert.number!==null?cert.number:''))}" placeholder="Например: 102 или СП-2026-015">
@@ -29009,7 +29128,7 @@
           <div class="field" id="cert-account-field" style="display:${(cert.purpose||'sale')==='sale'?'block':'none'};">
             <label>Способ оплаты</label>
             <select id="c-account">
-              ${SALE_PAYMENT_ACCOUNTS.map(a=>`<option value="${escapeHtml(a)}" ${(cert.account||'Точка')===a?'selected':''}>${escapeHtml(a)}</option>`).join('')}
+              ${SALE_PAYMENT_ACCOUNTS.map(a=>`<option value="${escapeHtml(a)}" ${(cert.account||'Точка')===a?'selected':''}>${escapeHtml(accLabel(a))}</option>`).join('')}
             </select>
             <div style="font-size:11px;color:var(--ink-soft);margin-top:4px;">Этим определяется, в какой счёт попадёт доход в «Книге» — выберите «Наличные», если гость платил наличными (тогда продажа появится в «Кассе»).</div>
           </div>
@@ -29242,6 +29361,12 @@
         overlay.querySelector('#c-purpose').value = opt.dataset.certpurpose;
         const accField = overlay.querySelector('#cert-account-field');
         if(accField) accField.style.display = (opt.dataset.certpurpose === 'sale') ? 'block' : 'none';
+        if(state.modal && state.modal.isNew){
+          const numEl = overlay.querySelector('#c-number'), box = overlay.querySelector('#c-series-box');
+          const isMkt = opt.dataset.certpurpose === 'marketing';
+          if(isMkt){ if(certSeriesParts(numEl.value)) numEl.value = ''; numEl.placeholder = 'Маркетинговый — номер впишите вручную'; if(box) box.style.display = 'none'; }
+          else { if(!numEl.value.trim()) numEl.value = nextCertNumber(); if(box){ box.style.display = certSeriesParts(numEl.value) ? 'flex' : 'none'; const b = box.querySelector('[data-series-num]'); if(b) b.textContent = numEl.value; } }
+        }
       };
     });
 
@@ -29288,7 +29413,9 @@
 
     // несколько одинаковых сертификатов за раз (только при создании): номинал, дата, владелец и т.д. общие
     const certQtyEl = overlay.querySelector('#c-qty');
+    { const ne = overlay.querySelector('#c-number'), box = overlay.querySelector('#c-series-box'); if(ne && box) ne.addEventListener('input', ()=>{ const b = box.querySelector('[data-series-num]'); if(b) b.textContent = ne.value; box.style.display = certSeriesParts(ne.value) ? 'flex' : 'none'; }); }
     const certNumberForSeq = (base, k, seq)=>{
+      const sp = certSeriesParts(base); if(seq && sp) return (sp.num + k) + '-' + sp.yy;
       const m = String(base).trim().match(/^(.*?)(\d+)$/);
       if(!seq || !m) return String(base).trim();
       return m[1] + String(parseInt(m[2],10)+k).padStart(m[2].length,'0');
@@ -29695,7 +29822,7 @@
             <div class="field">
               <label>Источник</label>
               <select id="r-source">
-                ${REFUND_SOURCES.map(s=>`<option value="${escapeHtml(s)}" ${refund.source===s?'selected':''}>${escapeHtml(s)}</option>`).join('')}
+                ${REFUND_SOURCES.map(s=>`<option value="${escapeHtml(s)}" ${refund.source===s?'selected':''}>${escapeHtml(accLabel(s))}</option>`).join('')}
               </select>
             </div>
           </div>
@@ -40436,7 +40563,7 @@
             <div class="amount">${pr!==null?formatMoney(pr)+(r.unit?'/'+escapeHtml(r.unit):''):'—'}</div>
             <div class="amount">${formatMoney(r.amount||0)}</div>
             <div class="cell" style="font-family:var(--font-mono);color:var(--ink-soft);">${receiptIsPending(r)?'<span style="color:#8A5A1E;">🚚 в пути</span>':(receiptHasDelivery(r)?r.deliveryDays+' дн.':'—')}</div>
-            <div class="cell">${escapeHtml(r.supplierName||'—')}<div style="font-size:11px;color:var(--ink-soft);">${escapeHtml(r.source||'Точка')}</div>${r.notes?`<div class="reason">${escapeHtml(r.notes)}</div>`:''}</div>
+            <div class="cell">${escapeHtml(r.supplierName||'—')}<div style="font-size:11px;color:var(--ink-soft);">${escapeHtml(accLabel(r.source||'Точка'))}</div>${r.notes?`<div class="reason">${escapeHtml(r.notes)}</div>`:''}</div>
           </div>
         `; }).join('')}
       </div>
@@ -41508,7 +41635,7 @@
         <input type="text" class="${cls}-name" value="${escapeHtml(m.name||'')}" placeholder="Название">
         <input type="number" class="${cls}-amount" value="${m.amount!==undefined&&m.amount!==null?m.amount:''}" placeholder="Сумма ₽">
         <select class="${cls}-source" title="Откуда взяли деньги">
-          ${EXPENSE_SOURCES.map(s=>`<option value="${escapeHtml(s)}" ${(m.source||EXPENSE_SOURCES[0])===s?'selected':''}>${escapeHtml(s)}</option>`).join('')}
+          ${EXPENSE_SOURCES.map(s=>`<option value="${escapeHtml(s)}" ${(m.source||EXPENSE_SOURCES[0])===s?'selected':''}>${escapeHtml(accLabel(s))}</option>`).join('')}
         </select>
         ${withRole ? `<select class="${cls}-role" title="Кто это — нужно для сводки по зарплатам">
           ${roleOptions.map(r=>`<option value="${escapeHtml(r)}" ${(m.role||roleOptions[roleOptions.length-1])===r?'selected':''}>${escapeHtml(r)}</option>`).join('')}
@@ -41667,7 +41794,7 @@
             <div class="row2" style="grid-template-columns:1fr 130px;">
               <input type="number" id="np-rent" value="${manual.rent!==undefined&&manual.rent!==null?manual.rent:''}" placeholder="0">
               <select id="np-rent-source" title="Откуда взяли деньги">
-                ${EXPENSE_SOURCES.map(s=>`<option value="${escapeHtml(s)}" ${(manual.rentSource||EXPENSE_SOURCES[0])===s?'selected':''}>${escapeHtml(s)}</option>`).join('')}
+                ${EXPENSE_SOURCES.map(s=>`<option value="${escapeHtml(s)}" ${(manual.rentSource||EXPENSE_SOURCES[0])===s?'selected':''}>${escapeHtml(accLabel(s))}</option>`).join('')}
               </select>
             </div>
           </div>
@@ -43008,18 +43135,19 @@
     const m = masterShiftMap(shiftDate);
     const slots = masterSlotsForDate(shiftDate);
     const extraNames = []; Object.values(m).forEach(a=> extraNames.push(...a));
-    const list = masterNamesList(extraNames);
+    const list = masterNamesList(extraNames).sort((a,b)=> (isAttractedMaster(a, shiftDate) ? 1 : 0) - (isAttractedMaster(b, shiftDate) ? 1 : 0));
     const wd = weekdayFromDate(shiftDate);
     return `
       <div class="modal" style="max-width:440px;">
         <div class="modal-head"><h3>Мастера на день</h3><button class="modal-close">×</button></div>
         <div class="modal-body">
           <div style="font-size:12.5px;color:var(--ink-soft);margin-top:-6px;">${formatDateText(shiftDate)}, ${escapeHtml(wd)}</div>
+          ${masterKindLegendHtml()}
           ${slots.length ? slots.map(k=>{ const cur = new Set((m[k]||[]).map(n=>n.toLowerCase())); return `
             <div style="border:1px solid var(--line);border-radius:10px;padding:8px 10px;margin:8px 0;">
               <div style="font-weight:700;font-size:13.5px;margin-bottom:6px;">🕑 ${slotLabelFull(k)}</div>
               <div style="display:flex;flex-wrap:wrap;gap:6px;">
-                ${list.map(n=>`<label style="display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line-strong);border-radius:14px;padding:4px 10px;font-size:13px;cursor:pointer;"><input type="checkbox" class="ms-cb" data-slot="${k}" value="${escapeHtml(n)}" ${cur.has(n.toLowerCase())?'checked':''}> ${escapeHtml(n)}</label>`).join('')}
+                ${list.map(n=>`<label style="display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line-strong);border-radius:14px;padding:4px 10px;font-size:13px;cursor:pointer;"><input type="checkbox" class="ms-cb" data-slot="${k}" value="${escapeHtml(n)}" ${cur.has(n.toLowerCase())?'checked':''}> ${escapeHtml(n)}${masterKindBadge(n, shiftDate)}</label>`).join('')}
               </div>
               <input type="text" class="ms-extra" data-slot="${k}" placeholder="Другое имя (если нет в списке)" style="margin-top:6px;width:100%;font-size:12.5px;">
             </div>`; }).join('') : `<div style="padding:10px 0;color:var(--ink-soft);font-size:13px;">На этот день не заданы слоты. Добавьте их в «⚙ Время слотов» в разделе «🎨 График мастеров».</div>`}
@@ -43447,7 +43575,7 @@
   function aclTasks(ds, list){
     list = list || 'admin';
     const key = ds + '|' + list;
-    const sig = [state.adminChecklistMarks, state[ACL_LISTS[list].stateKey], state.events, state.cashShifts, state.contentShoots, state.autoTaskRules, state.hostessShifts, state.leads, (state.events||[]).length, (state.cashShifts||[]).length, (state.adminChecklistMarks||[]).length];
+    const sig = [state.adminChecklistMarks, state[ACL_LISTS[list].stateKey], state.events, state.cashShifts, state.contentShoots, state.autoTaskRules, state.hostessShifts, state.leads, (state.events||[]).length, (state.cashShifts||[]).length, (state.adminChecklistMarks||[]).length, state.expenses, (state.expenses||[]).length, state.salaryAdjustments, (state.salaryAdjustments||[]).length];
     const hit = _aclTasksMemo.get(key);
     if(hit && Date.now() - hit.at < 3000 && hit.sig.length === sig.length && hit.sig.every((x,i)=> x === sig[i])) return hit.out;
     const out = aclTasksCalc(ds, list);
@@ -43478,7 +43606,8 @@
       else push({ id: pf + ds + '|' + it.id, ds, itemId: it.id, block: it.block, text: it.text, hint: it.hint || '', time: it.time || '', auto: it.auto || '', tpl: it });
     });
     try{ aclRuleTasks(ds, list).forEach(push); }catch(e){ console.warn('rule tasks', e); }
-    marks.filter(m=> m.custom && !m.deleted && String(m.text||'').trim()).forEach(m=> push({ id: m.id, ds, block: m.block || (aclBlocksFor(list, ds)[0] || aclBlocksAll(list)[0]).key, text: m.text, hint: m.hint || '', time: m.time || '', custom: true, photo: !!m.photo, script: m.script || '' }));
+    marks.filter(m=> m.custom && !m.deleted && String(m.text||'').trim()).forEach(m=> push({ id: m.id, ds, block: m.block || (aclBlocksFor(list, ds)[0] || aclBlocksAll(list)[0]).key, text: m.text, hint: m.hint || '', time: m.time || '', custom: true, photo: !!m.photo, script: m.script || '',
+      urgent: m.block === 'urgent', links: Array.isArray(m.links) ? m.links : [], author: m.by || '', authorRole: m.byRole || '', createdAt: m.createdAt || '' }));
     try{ aclAutoTasks(ds, list).map(b=> aclApplyAutoCfg(b, list)).filter(Boolean).forEach(base=>{ const t = aclAutoPrepState({ ...base, list }); if(!t.hiddenDone) out.push(t); }); }catch(e){ console.warn('auto tasks', e); }
     return out.filter(t=> aclBlockOn(list, t.block, ds));
   }
@@ -43533,6 +43662,17 @@
             hint: 'Скопируйте текст, откройте диалог и отправьте. Потом нажмите «✓ Написала» — пункт закроется сам',
             time: aclHM(PREP_DEADLINE_HOUR * 60), autoDoneNow: !todo, via:'клиенту написали' });
         });
+        // ✅ по каждому завтрашнему мероприятию отдельно: клиент ответил, детали внесены в карточку
+        prepTargets(addDaysIso(ds, 1), addDaysIso(ds, 1)).forEach(e=>{
+          const st = prepState(e); if(st === 'skip') return;
+          const filledDay = e.prep && e.prep.filledAt ? isoLocalDate(e.prep.filledAt) : '';
+          if(st === 'done' && filledDay && filledDay < ds && !(state.adminChecklistMarks||[]).some(m=> m.id === 'auto|cans|' + e.id)) return;
+          const cl = prepClient(e);
+          out.push({ id:'auto|cans|' + e.id, ds, block:'prep', event:e, kind:'cans',
+            text: 'Получен ответ и зафиксированы детали мероприятия: ' + ttl(e) + ' ' + when(e) + (cl.name ? ' · ' + cl.name : ''),
+            hint: 'Количество гостей, еда, посуда, формат — внести в карточку мероприятия («🤝 Частники» → «Детали получены»). Пункт закроется сам',
+            time: '21:00', autoDoneNow: st === 'done', via:'детали внесены' });
+        });
       }catch(err){}
       aclDayEvents(ds).forEach(e=>{
         // 1) оплата: остаток к оплате и гости без оплаты
@@ -43546,6 +43686,11 @@
               autoDoneNow: !(rem > 0) && !unpaid.length, via:'оплата внесена' });
           }
         }
+        // 2) напитки: всем — вода и чай; на свиданиях и «Керамика, кино и вино» — 1 бокал вина каждому гостю (входит в стоимость)
+        { const wine = ACL_WINE_EV_RE.test(String(e.title||''));
+          out.push({ id:'auto|drinks|' + e.id, ds, block:'event', event:e, eventId:e.id, offset:-10, kind:'drinks',
+            text: wine ? 'Предложить гостям воду и чай + 🍷 налить 1 бокал вина каждому гостю' : 'Предложить гостям воду и чай',
+            hint: wine ? '1 бокал вина каждому гостю уже входит в стоимость билета — денег за него не брать. Второй бокал и больше — продаём отдельно' : 'Вода и чай — всем гостям каждого мероприятия, бесплатно' }); }
         // 3) частник: посуда и еда
         if(isPrivateEventStatus(e.status) && showsDishesAndRental(e.status) && e.dishes === 'needed')
           out.push({ id:'auto|dishes|' + e.id, ds, block:'event', event:e, eventId:e.id, offset:60, kind:'dishes', text:'Подготовить посуду для гостей' });
@@ -43575,6 +43720,16 @@
           const cfg = masterPkgMonthCfg(ym); const left = Object.keys(cfg).filter(n=> MASTER_PACKAGES[cfg[n].pkg] && masterChecklistScore(ym, n, h) === null);
           if(!left.length && (ds.slice(0,7) === ym || ds <= addDaysIso(ymLastDay(ym), 5))) out.push({ id: m.id, ds, block:'scontrol', kind:'mchk', ym, text:'Оценить чек-лист мастеров за ' + mchkLabel({ ym, half:h }), autoDoneNow: true, via:'оценки внесены' }); });
       }catch(err){}
+      // 💵 привлечённым мастерам — ЗП из кассы день в день (за МК и за работу на смене)
+      try{
+        salDayDue(ds).forEach(x=>{
+          const paid = salDayPaid(ds, x.name);
+          out.push({ id:'auto|salpay|' + ds + '|' + mdtNorm(x.name), ds, block:'scontrol', kind:'salpay', master: x.name, sum: x.sum, paid, items: x.items,
+            text: `💵 Выдать ЗП из кассы: ${x.name} — ${formatMoney(x.sum)} (${x.items.map(i=> i.label).join(', ')})`,
+            hint: 'Привлечённому мастеру ЗП выдаётся наличными в день работы. Кнопка ниже сама запишет расход «Зарплата» в Книгу — пункт закроется',
+            time: x.lastEnd ? aclHM(Math.min(23*60+30, x.lastEnd + 15)) : '22:00', autoDoneNow: paid >= x.sum, via: 'выдано ' + formatMoney(paid) });
+        });
+      }catch(err){ console.warn('salpay', err); }
       // 2) мероприятие без ведущего / открытый слот — на сегодня и 3 дня вперёд
       const until = addDaysIso(ds, 3);
       (state.events||[]).filter(e=> e && e.date && e.date >= ds && e.date <= until && e.status !== 'cancelled').forEach(e=>{
@@ -43591,9 +43746,10 @@
         (state.events||[]).filter(e=> e && e.date === d && ['confirmed','tentative','offsite'].includes(e.status) && String(e.host||'').trim()).forEach(e=>{
           let rep = false; try{ rep = hasMasterReport(e); }catch(err){}
           if(d < ds && rep) return; // вчерашние с отчётом не тянем
+          if(d === ds) return; // срок отчёта мастеру — до 12:00 следующего дня, проверяем на следующий день
           out.push({ id:'auto|report|' + e.id, ds, block:'scontrol', event:e, kind:'report',
             text: 'После МК: проверить отчёт мастера — ' + ttl(e) + ' ' + when(e) + ' · ' + allHostNamesDisplay(e),
-            hint: 'Отчёт не сдан — напомнить мастеру. Пункт закроется сам, когда отчёт будет', time: d < ds ? '12:00' : '23:00', autoDoneNow: rep, via:'отчёт сдан' });
+            hint: 'Срок мастеру — до 12:00. Не сдан — напомнить. Пункт закроется сам, когда отчёт будет', time: '12:30', autoDoneNow: rep, via:'отчёт сдан' });
         });
       });
     }
@@ -43973,6 +44129,11 @@
     return base;
   }
   function aclExtraHtmlBase(t){
+    if(t.kind === 'salpay'){
+      const left = Math.max(0, (Number(t.sum)||0) - (Number(t.paid)||0));
+      return `<div class="acl-extra">${(t.items||[]).map(i=> `<div>• ${escapeHtml(i.label)} — <b>${formatMoney(i.amount)}</b></div>`).join('')}${t.paid ? `<div class="acl-sub">Уже выдано: ${formatMoney(t.paid)}</div>` : ''}</div>
+        ${left > 0 ? `<div class="acl-form-row"><button type="button" class="btn btn-primary acl-mini" data-acl-salpay="${escapeHtml(t.ds)}" data-name="${escapeHtml(t.master)}">💵 Выдала ${formatMoney(left)} из кассы</button><span class="acl-sub">запишется расход «Зарплата · Наличные» на ${escapeHtml(t.master)}</span></div>` : ''}`;
+    }
     if(t.kind === 'print') return `<div class="acl-form-row"><button class="btn btn-ghost acl-mini" data-acl-goview="print">🖨 Открыть «На печать»</button>${t.event ? `<span class="acl-sub">мероприятие ${escapeHtml(t.event.date.slice(8,10) + '.' + t.event.date.slice(5,7))}</span>` : ''}</div>`;
     if(t.kind === 'kpmonth' && t.leadId) return `<div class="acl-form-row"><button class="btn btn-ghost acl-mini" data-acl-openlead="${escapeHtml(t.leadId)}">📈 Открыть заявку</button><button class="btn btn-ghost acl-mini" data-acl-kpnm="1">📅 Все КП без месяца</button></div>`;
     if(t.kind === 'mchk') return `<div class="acl-form-row"><button class="btn btn-ghost acl-mini" data-acl-gomchk="${escapeHtml(t.ym)}">✅ Открыть оценку мастеров</button></div>`;
@@ -44104,8 +44265,9 @@
     return `<div class="acl-row acl-${st}" data-acl-id="${escapeHtml(t.id)}">
       <button class="acl-check" data-acl-toggle="${escapeHtml(t.id)}" title="${t.done ? 'Снять отметку' : 'Отметить выполненным'}" ${t.done && !t.manual ? 'disabled' : ''}>${t.done ? '✓' : (t.notDone ? '✕' : '')}</button>
       <div class="acl-body">
-        <div class="acl-text">${escapeHtml(t.text)}${aclRedirectSuffix(t.text, t.ds)}${t.custom ? ' <span class="acl-tag">разово</span>' : ''}${t.rule ? ' <span class="acl-tag">авто</span>' : ''}${t.list === 'admin' && aclIsCrit(t) ? ' <span class="acl-tag acl-tag-crit" title="Считается в премию">⭐</span>' : ''}${aclNeedPhoto(t) ? ' <span class="acl-tag" title="Отметка — только с фото">📷</span>' : ''}${t.shoot ? ' <span class="acl-tag">съёмка</span>' : ''}</div>
+        <div class="acl-text">${escapeHtml(t.text)}${aclRedirectSuffix(t.text, t.ds)}${t.urgent ? ' <span class="acl-tag" style="background:#E53935;color:#fff;">🔥 срочно</span>' : (t.custom ? ' <span class="acl-tag">разово</span>' : '')}${t.rule ? ' <span class="acl-tag">авто</span>' : ''}${t.list === 'admin' && aclIsCrit(t) ? ' <span class="acl-tag acl-tag-crit" title="Считается в премию">⭐</span>' : ''}${aclNeedPhoto(t) ? ' <span class="acl-tag" title="Отметка — только с фото">📷</span>' : ''}${t.shoot ? ' <span class="acl-tag">съёмка</span>' : ''}</div>
         ${t.hint ? `<div class="acl-hint">${escapeHtml(t.hint)}</div>` : ''}
+        ${t.urgent ? aclUrgentMetaHtml(t) : ''}
         ${aclScriptOf(t) ? `<details class="acl-script"><summary>💬 Скрипт сообщения</summary><div class="acl-script-t">${escapeHtml(aclScriptOf(t))}</div><button class="btn btn-ghost acl-mini" data-acl-copyscript="${escapeHtml(t.id)}">📋 Скопировать</button>${edit && !t.prepAuto && !t.rule ? ` <button class="acl-mini-btn" data-acl-edit="${escapeHtml(t.id)}">✎ изменить</button>` : ''}</details>` : ''}
         <div class="acl-meta">${meta}${t.photoKey ? ` <button class="acl-mini-btn" data-acl-photo="${escapeHtml(t.photoKey)}">📷 фото</button>` : (t.photoDeleted ? ' <span class="acl-sub">· фото удалено через месяц</span>' : '')}</div>
         ${aclThreadHtml(t, f)}
@@ -44130,14 +44292,83 @@
       </div>
     </div>`;
   }
+  // ===== 🔥 СРОЧНЫЕ ЗАДАЧИ администраторам (дек 2026) =====
+  // Ставит любой сотрудник, кроме мастеров: задача, к какому времени, ссылки, нужно ли фото. Лежат в admin-checklist-marks
+  // (custom:true, block:'urgent'), поэтому галочки, фото, «не сделано», комментарии и окно просрочек работают как у всех пунктов.
+  function aclUrgentCanCreate(){ const r = state.currentRole; return !!r && r !== 'master'; }
+  const ACL_ROLE_WORD = { owner:'руководитель', admin:'старший администратор', hostess:'администратор', manager:'менеджер', assistant:'ассистент', marketer:'маркетолог', smm:'SMM' };
+  function aclUrgentMetaHtml(t){
+    const when = (()=>{ try{ return t.createdAt ? new Date(t.createdAt).toLocaleString('ru-RU', { day:'2-digit', month:'2-digit', hour:'2-digit', minute:'2-digit' }) : ''; }catch(e){ return ''; } })();
+    const mine = t.author && (t.author === aclMe());
+    const canDel = state.currentRole === 'owner' || state.currentRole === 'admin' || mine;
+    return `${mdtLinksHtml(t.links).replace('class="mday-links"', 'class="mday-links" style="margin:4px 0 2px;"')}
+      <div class="acl-sub">🔥 поставил(а) <b>${escapeHtml(t.author || '—')}</b>${t.authorRole && ACL_ROLE_WORD[t.authorRole] ? ' (' + escapeHtml(ACL_ROLE_WORD[t.authorRole]) + ')' : ''}${when ? ' · ' + escapeHtml(when) : ''}${aclNeedPhoto(t) ? ' · 📷 нужно фото' : ''}${canDel ? ` · <button class="acl-mini-btn" data-acl-urgdel="${escapeHtml(t.id)}" title="Удалить срочную задачу">🗑 удалить</button>` : ''}</div>`;
+  }
+  function aclUrgentBlockHtml(ds, ts){
+    const list = ts.filter(t=> t.urgent).sort((a,b)=> (a.done - b.done) || aclDueMin(a) - aclDueMin(b));
+    const can = aclUrgentCanCreate();
+    if(!list.length && !can) return '';
+    const left = list.filter(t=> !t.done).length;
+    return `<div class="acl-block" style="border:2px solid ${left ? '#E53935' : '#E8C9BF'};${left ? 'box-shadow:0 0 0 4px rgba(229,57,53,.08);' : ''}">
+      <div class="acl-block-h" style="color:${left ? '#C62828' : 'inherit'};">🔥 Срочные задачи <span class="acl-sub">${list.length ? (list.length - left) + '/' + list.length : 'нет'}</span>
+        ${can ? `<button class="acl-mini-btn" data-acl-urg-new="${escapeHtml(ds)}" style="margin-left:auto;border-color:#E53935;color:#C62828;font-weight:700;">＋ Срочная задача</button>` : ''}</div>
+      ${list.length ? list.map(aclRowHtml).join('') : `<div class="acl-sub" style="padding:6px 0;">Срочных задач на этот день нет. Поставить может любой сотрудник, кроме мастеров.</div>`}
+    </div>`;
+  }
+  function aclUrgentOpen(ds){
+    if(!aclUrgentCanCreate()) return;
+    document.querySelectorAll('#acl-urg-ov').forEach(x=> x.remove());
+    const now = new Date(); const def = new Date(now.getTime() + 60*60000);
+    const defHm = def.getMinutes() < 30 ? pad(def.getHours()) + ':30' : pad((def.getHours() + 1) % 24) + ':00';
+    const ov = document.createElement('div'); ov.id = 'acl-urg-ov';
+    ov.style.cssText = 'position:fixed;inset:0;background:rgba(23,21,18,.55);z-index:16000;display:flex;align-items:center;justify-content:center;padding:12px;';
+    ov.innerHTML = `<div style="background:#fff;border-radius:18px;max-width:520px;width:100%;max-height:94vh;overflow:auto;border-top:6px solid #E53935;padding:16px 18px;box-sizing:border-box;">
+      <div style="display:flex;align-items:center;gap:8px;"><b style="font-size:18px;">🔥 Срочная задача администраторам</b><button type="button" data-urg-x style="margin-left:auto;border:none;background:#F2ECDD;border-radius:50%;width:32px;height:32px;font-size:17px;cursor:pointer;">×</button></div>
+      <div class="acl-sub" style="margin:4px 0 12px;">Появится наверху чек-листа администраторов, между датой и «Открытием смены». Если не сделают к сроку — загорится у них красным.</div>
+      <label class="acl-sub" style="display:block;margin-bottom:3px;">Что сделать *</label>
+      <textarea id="urg-text" rows="3" style="width:100%;box-sizing:border-box;border:1px solid var(--line-strong);border-radius:9px;padding:8px 10px;font:inherit;font-size:15px;" placeholder="Например: распечатать 3 сертификата для Анны и положить на ресепшен"></textarea>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:10px;">
+        <label class="acl-sub">День<br><input type="date" id="urg-date" value="${escapeHtml(ds)}" style="font:inherit;font-size:15px;padding:6px 8px;border:1px solid var(--line-strong);border-radius:8px;"></label>
+        <label class="acl-sub">Сделать до *<br><input type="time" id="urg-time" value="${defHm}" style="font:inherit;font-size:15px;padding:6px 8px;border:1px solid var(--line-strong);border-radius:8px;"></label>
+        <label style="display:flex;gap:6px;align-items:center;font-size:14px;margin-top:16px;"><input type="checkbox" id="urg-photo" style="width:auto;"> 📷 нужно фото-подтверждение</label>
+      </div>
+      <div class="acl-sub" style="margin-top:12px;">🔗 Ссылки (макет, файл, диалог с гостем…)</div>
+      ${mdtLinksEdHtml([], 'urg')}
+      <div style="display:flex;gap:8px;margin-top:16px;"><button type="button" class="btn btn-ghost" data-urg-x style="flex:1;">Отмена</button><button type="button" class="btn btn-primary" id="urg-save" style="flex:2;background:#E53935;border-color:#E53935;">🔥 Поставить задачу</button></div>
+    </div>`;
+    document.body.appendChild(ov);
+    mdtLinksAttach(ov);
+    const close = ()=> ov.remove();
+    ov.querySelectorAll('[data-urg-x]').forEach(b=> b.onclick = close);
+    ov.addEventListener('click', ev=>{ if(ev.target === ov) close(); });
+    setTimeout(()=>{ const t = ov.querySelector('#urg-text'); if(t) t.focus(); }, 40);
+    ov.querySelector('#urg-save').onclick = ()=>{
+      const tEl = ov.querySelector('#urg-text'), dEl = ov.querySelector('#urg-date'), hEl = ov.querySelector('#urg-time');
+      const text = tEl.value.trim(), day = dEl.value, time = hEl.value;
+      [tEl, dEl, hEl].forEach(x=> x.style.borderColor = '');
+      if(!text){ tEl.style.borderColor = 'var(--danger)'; tEl.focus(); return; }
+      if(!day){ dEl.style.borderColor = 'var(--danger)'; return; }
+      if(!time){ hEl.style.borderColor = 'var(--danger)'; hEl.focus(); return; }
+      const ed = ov.querySelector('[data-lked]'); if(mdtLinksBad(ed)){ showToast('Ссылка не похожа на адрес — проверьте (например, https://…)', 'error'); return; }
+      const mark = { id: 'urg|' + uid(), ds: day, list: 'admin', custom: true, block: 'urgent', text, time, photo: !!ov.querySelector('#urg-photo').checked,
+        links: mdtCleanLinks(mdtLinksRaw(ed)), by: aclMe(), byRole: state.currentRole, createdAt: new Date().toISOString() };
+      state.adminChecklistMarks = [...(state.adminChecklistMarks||[]), mark];
+      close(); aclQueueSave();
+      try{ recordAction('Срочная задача администраторам', `${text.slice(0, 100)} · до ${time} ${day}`); }catch(e){}
+      try{ mdtPush('🔥 Срочная задача', `${text.slice(0, 120)} — до ${time}${day !== todayStr() ? ' ' + day.slice(8,10) + '.' + day.slice(5,7) : ''}`, [], ['hostess','admin']); }catch(e){}
+      showToast('Срочная задача поставлена администраторам');
+      if(state.view === 'adminshift') render();
+    };
+  }
+  window.__aclUrgentOpen = aclUrgentOpen;
   // 💬 комментарии к выполненному пункту: оставить может любой, кто видит этот чек-лист
   function aclThreadHtml(t, f){
     const th = Array.isArray(t.thread) ? t.thread : [];
     const when = (iso)=>{ try{ return new Date(iso).toLocaleString('ru-RU', { day:'2-digit', month:'2-digit', hour:'2-digit', minute:'2-digit' }); }catch(e){ return ''; } };
     const msgs = th.map(m=> `<div class="acl-cmt-msg"><span class="acl-sub">💬 ${escapeHtml(m.by||'—')} · ${escapeHtml(when(m.at))}</span><div>${mdtLinkify(m.text)}</div></div>`).join('');
     const formOpen = f && f.type === 'cmt' && f.id === t.id;
-    const form = formOpen ? `<div class="acl-form-row"><input type="text" id="acl-cmt-in" placeholder="Комментарий к выполненному…" style="flex:1;min-width:180px;"><button class="btn btn-primary acl-mini" data-acl-cmt-save>Отправить</button><button class="btn btn-ghost acl-mini" data-acl-cancel>Отмена</button></div>` : '';
-    const btn = t.done && !formOpen ? `<button class="acl-mini-btn" data-acl-cmtopen="${escapeHtml(t.id)}" title="Комментарий к выполненному">💬 комментарий</button>` : '';
+    const form = formOpen ? `<div class="acl-form-row"><input type="text" id="acl-cmt-in" placeholder="${t.done ? 'Комментарий к выполненному…' : (t.notDone ? 'Что помешало, что нужно, когда сделаете…' : 'Комментарий к задаче…')}" style="flex:1;min-width:180px;"><button class="btn btn-primary acl-mini" data-acl-cmt-save>Отправить</button><button class="btn btn-ghost acl-mini" data-acl-cancel>Отмена</button></div>` : '';
+    const btn = (t.done || t.urgent || t.notDone) && !formOpen ? `<button class="acl-mini-btn" data-acl-cmtopen="${escapeHtml(t.id)}" title="${t.notDone ? 'Комментарий: что помешало, когда сделаете' : 'Комментарий к выполненному'}">💬 ${th.length ? 'ответить' : 'комментарий'}</button>` : '';
     return (msgs || form || btn) ? `<div class="acl-cmts">${msgs}${form}${btn}</div>` : '';
   }
   // ===== 🤖 автопункты (их ставит приложение): название, срок, вкл/выкл — в шаблоне списка: autoCfg[вид] =====
@@ -44223,6 +44454,7 @@
       ${csCanEdit() ? `<div style="margin-bottom:8px;"><button class="btn btn-ghost" data-cs-open>🎬 Съёмка контента${csUpcoming().length ? ' · ' + csUpcoming().length : ''}</button></div>` : ''}
       ${listTabs}
       ${tabs}
+      ${list !== 'admin' && aclUrgentCanCreate() ? `<div style="margin-bottom:10px;"><button class="btn btn-ghost" data-acl-urg-new="${escapeHtml(ds)}" style="border-color:#E53935;color:#C62828;font-weight:700;">🔥 Срочная задача администраторам</button></div>` : ''}
       ${tab === 'control' ? aclControlHtml(list) : aclDayHtml(ds, list)}
     </div>`;
   }
@@ -44267,6 +44499,7 @@
         <div class="acl-progress"><div style="width:${pct}%;"></div></div>
         <div class="acl-sub">Выполнено <b>${s.done}</b> из ${s.total}${s.overdue ? ` · <span class="acl-bad">просрочено ${s.overdue}</span>` : ''}${s.notdone ? ` · <span class="acl-bad">не сделано ${s.notdone}</span>` : ''}</div>
       </div>
+      ${list === 'admin' ? aclUrgentBlockHtml(ds, ts) : ''}
       ${blocksHtml}
       ${aclCanEdit() ? (f.type === 'bnew' ? `<div class="acl-block"><div class="acl-block-h">＋ Новый блок</div>${aclBlockForm(null)}</div>` : `<button class="acl-add" id="acl-bnew" style="margin-bottom:6px;">＋ Новый блок</button>`) : ''}
       ${aclCanEdit() ? (()=>{ const off = aclBlocksAll(list).filter(b=> !aclBlockOn(list, b.key, ds)); return off.length ? `<div class="acl-sub" style="margin-top:10px;">Удалённые блоки: ${off.map(b=> `${b.icon} ${escapeHtml(b.label)} <button class="acl-mini-btn" data-acl-brestore="${b.key}">вернуть</button>`).join(' · ')}</div>` : ''; })() : ''}
@@ -44551,6 +44784,22 @@
     $$('[data-acl-kpnm]').forEach(b=> b.onclick = ()=> openKpNoMonthPopup());
     $$('[data-acl-gomchk]').forEach(b=> b.onclick = ()=> mchkGo(b.dataset.aclGomchk));
     $$('[data-acl-copymsg]').forEach(b=> b.onclick = async ()=>{ await prepLoadTpl(); const e = (state.events||[]).find(x=> x.id === b.dataset.aclCopymsg); if(!e) return; await copyTextSafe(prepBuildLetter(e)); showToast('Текст скопирован — вставьте в диалог с клиентом'); });
+    $$('[data-acl-salpay]').forEach(b=> b.onclick = async ()=>{
+      const ds = b.dataset.aclSalpay, name = b.dataset.name;
+      const x = salDayDue(ds).find(z=> mdtNorm(z.name) === mdtNorm(name)); if(!x) return;
+      const left = x.sum - salDayPaid(ds, name); if(left <= 0){ render(); return; }
+      if(b.dataset.sure !== '1'){ b.dataset.sure = '1'; b.textContent = '✓ Точно выдать ' + formatMoney(left) + '? Нажмите ещё раз'; setTimeout(()=>{ if(b.isConnected){ b.dataset.sure = ''; b.textContent = '💵 Выдала ' + formatMoney(left) + ' из кассы'; } }, 4000); return; }
+      b.disabled = true;
+      const day = parseInt(ds.slice(8,10), 10) || 1;
+      let who = ''; try{ who = feedWho(); }catch(e){}
+      state.expenses = state.expenses || [];
+      state.expenses.push({ id: uid(), createdBy: who, createdRole: state.currentRole, createdAt: new Date().toISOString(), date: ds, category: 'Зарплата', direction: '', master: x.name, source: 'Наличные',
+        amount: left, responsible: who || 'Старший администратор', eventId: '', comment: 'ЗП день в день: ' + x.items.map(i=> i.label).join(', '),
+        salaryDayDs: ds, salaryPayYm: ds.slice(0,7), salaryPayHalf: day <= 15 ? 'H1' : 'H2', salaryDayPay: true });
+      try{ await saveExpenses(); }catch(e){ console.warn(e); }
+      try{ recordAction('ЗП из кассы: ' + x.name + ' — ' + formatMoney(left), ds); }catch(e){}
+      render();
+    });
     $$('[data-acl-msgsent]').forEach(b=> b.onclick = ()=> openPrepLetter(b.dataset.aclMsgsent)); // окно письма: там же отметить, куда написали
     $$('[data-acl-wine]').forEach(inp=>{ inp.oninput = ()=> aclWineLive(inp.dataset.aclWineId); inp.onchange = ()=> aclWineSave(inp.dataset.aclWineId); });
     $$('[data-acl-openev]').forEach(b=> b.onclick = ()=>{ const ev = (state.events||[]).find(x=> x.id === b.dataset.aclOpenev); if(ev) requireUnlock(()=>{ state.modal = { type:'event', event:{ ...ev }, isNew:false, keepAll:true }; render(); }); });
@@ -44619,6 +44868,12 @@
       try{ sendPushNotification(t.list === 'manager' ? 'Чек-лист менеджера: не сделано' : 'Чек-лист смены: не сделано', `${aclMe()}: ${t.text}${t.event ? ' (' + aclEvTime(t.event) + ')' : ''} — ${reason}`, ACL_LISTS[t.list || 'admin'].push); }catch(e){}
       try{ recordAction('Чек-лист: не сделано', `${t.text} · ${reason}`); }catch(e){}
     };
+    $$('[data-acl-urg-new]').forEach(b=> b.onclick = ()=> aclUrgentOpen(b.dataset.aclUrgNew || state.aclDate || todayStr()));
+    $$('[data-acl-urgdel]').forEach(b=> b.onclick = ()=>{
+      const t = aclFindTask(b.dataset.aclUrgdel); if(!t) return;
+      if(!b.dataset.sure){ b.dataset.sure = '1'; b.textContent = 'точно удалить? нажмите ещё раз'; return; }
+      aclUpsertMark(t, { deleted: true, deletedBy: aclMe(), deletedAt: new Date().toISOString() }); render(); aclQueueSave(); showToast('Срочная задача удалена');
+    });
     $$('[data-acl-cmtopen]').forEach(b=> b.onclick = ()=>{ state.aclForm = { type:'cmt', id: b.dataset.aclCmtopen }; render(); setTimeout(()=>{ const i = $('#acl-cmt-in'); if(i) i.focus(); }, 30); });
     { const cs = $('[data-acl-cmt-save]'); if(cs){ const send = ()=>{
         const t = aclFindTask(state.aclForm && state.aclForm.id); if(!t) return;
@@ -45460,6 +45715,82 @@
     try{ const rec = (staffPosData().people || {})[spKey(name)]; if(rec && Array.isArray(rec.pos) && rec.pos.includes('pos-senior-master')) return true; }catch(e){}
     try{ return staffPositionsOf(name).some(id=>{ const p = staffPositionById(id); return id === 'pos-senior-master' || (p && /старш\S*\s+мастер/i.test(p.name)); }); }catch(e){ return false; }
   }
+  // ===== 🤝 привлечённые мастера, оплата за работу, связь с заказами, себестоимость заказа =====
+  // привлечённый — не старший мастер и не на пакете в этом месяце (его МК и работа оплачиваются отдельно, из кассы день в день)
+  function isAttractedMaster(name, ds){
+    if(!String(name||'').trim()) return false;
+    try{ if(isSeniorMasterName(name)) return false; }catch(e){}
+    try{ if(ds && masterPkgEntry(String(ds).slice(0,7), name)) return false; }catch(e){}
+    try{ if(HOSTESS_LIST.some(h=> h.toLowerCase() === String(name).trim().toLowerCase())) return false; }catch(e){}
+    return true;
+  }
+  function masterKindBadge(name, ds){
+    return isAttractedMaster(name, ds)
+      ? `<span class="mkind att" title="Привлечённый мастер — оплата за МК и работу, выдаётся из кассы в день работы">🤝</span>`
+      : `<span class="mkind sen" title="Старший мастер — на пакете (оклад за смены)">★</span>`;
+  }
+  const MKIND_CSS = `<style>.mkind{display:inline-flex;align-items:center;justify-content:center;font-size:10.5px;font-weight:700;border-radius:999px;padding:0 5px;margin-left:3px;line-height:16px;vertical-align:middle;}.mkind.sen{background:#F3E3B0;color:#7A5A00;}.mkind.att{background:#DCEBFA;color:#1F4E8C;}.mkind-legend{font-size:11.5px;color:var(--ink-soft);display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:2px 0 8px;}</style>`;
+  function masterKindLegendHtml(){ return `${MKIND_CSS}<div class="mkind-legend"><span><span class="mkind sen">★</span> старший мастер (пакет)</span><span><span class="mkind att">🤝</span> привлечённый — оплата за МК и работу из кассы день в день</span></div>`; }
+  // заказы для выпадающих списков
+  function orderLabel(o){
+    if(!o) return '';
+    const d = o.date ? o.date.slice(8,10) + '.' + o.date.slice(5,7) : '';
+    const what = String(o.comment || o.companyName || 'заказ').split('\n')[0].slice(0, 40);
+    return `${d} · ${what}${o.masterName ? ' · ' + o.masterName : ''}${Number(o.revenue) ? ' · ' + formatMoney(Number(o.revenue)) : ''}`;
+  }
+  function orderById(id){ return id ? (state.orders||[]).find(o=> o && o.id === id) || null : null; }
+  function orderSelectOptsHtml(sel){
+    const cutoff = addDaysIso(todayStr(), -120);
+    const list = (state.orders||[]).filter(o=> o && o.id && (o.id === sel || (o.date||'') >= cutoff || (o.deadline||'') >= todayStr()))
+      .sort((a,b)=> String(b.date||'').localeCompare(String(a.date||'')));
+    return `<option value="">— без заказа —</option>` + list.map(o=> `<option value="${escapeHtml(o.id)}" ${o.id === sel ? 'selected' : ''}>${escapeHtml(orderLabel(o))}</option>`).join('');
+  }
+  function orderChipHtml(id){ const o = orderById(id); if(!o) return ''; return `<a href="#" class="ord-chip" data-open-order="${escapeHtml(o.id)}" title="Открыть заказ" style="display:inline-block;font-size:11px;background:#EFE7FA;color:#5B3B8C;border-radius:6px;padding:1px 6px;text-decoration:none;margin-left:4px;">📦 ${escapeHtml(orderLabel(o))}</a>`; }
+  // 💰 оплата за работу на смене — это строки «Корректировки ЗП» (workPay), поэтому сами попадают в ЗП, выплаты и чистую прибыль
+  function workPayList(ds, slot, master){
+    return (state.salaryAdjustments||[]).filter(a=> a && a.workPay && !a.virtual && (!ds || a.date === ds) && (!slot || a.workPay.slot === slot) && (!master || mdtNorm(a.masterName) === mdtNorm(master)));
+  }
+  // себестоимость заказа: ЗП мастеров по заказу + оплата за работу (график) + расходы из Книги с привязкой + материалы, вписанные вручную
+  function orderFullCost(o){
+    if(!o) return null;
+    const exps = (state.expenses||[]).filter(x=> x && x.orderId === o.id);
+    const expSum = exps.reduce((s,x)=> s + (Number(x.amount)||0), 0);
+    const work = (state.salaryAdjustments||[]).filter(a=> a && !a.virtual && a.workPay && a.workPay.orderId === o.id);
+    const workSum = work.reduce((s,a)=> s + (Number(a.amount)||0), 0);
+    let masterPay = 0; try{ masterPay = orderMasterEntries(o).reduce((s,e)=> s + (Number(e.share)||0), 0); }catch(e){ masterPay = Number(o.masterShare)||0; }
+    const manual = (o.costSource || 'studio') === 'studio' ? (Number(o.cost)||0) : 0;
+    const tasks = (state.masterDayTasks||[]).filter(t=> t && !t.deleted && t.orderId === o.id);
+    const total = masterPay + workSum + expSum + manual;
+    const rev = Number(o.revenue)||0;
+    return { exps, expSum, work, workSum, masterPay, manual, tasks, total, rev, margin: rev - total };
+  }
+  function orderCostBlockHtml(o){
+    const c = orderFullCost(o); if(!c) return '';
+    const row = (l, v, sub)=> `<div style="display:flex;justify-content:space-between;gap:8px;padding:2px 0;"><span>${l}${sub ? `<div style="font-size:11px;color:var(--ink-soft);">${sub}</div>` : ''}</span><b style="white-space:nowrap;">${formatMoney(v)}</b></div>`;
+    return `<div class="field" style="background:var(--paper-2);border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:13px;">
+      <div style="font-weight:700;margin-bottom:4px;">🧾 Себестоимость заказа (собирается сама)</div>
+      ${row('ЗП мастеров по заказу', c.masterPay)}
+      ${row('Оплата за работу из графика мастеров', c.workSum, c.work.map(a=> `${a.date ? a.date.slice(8,10) + '.' + a.date.slice(5,7) : ''} ${escapeHtml(a.masterName)} — ${formatMoney(a.amount)}${a.comment ? ' · ' + escapeHtml(String(a.comment).replace(/^Работа на смене:?\s*/,'')) : ''}`).join('<br>'))}
+      ${row('Расходы из Книги, привязанные к заказу', c.expSum, c.exps.map(x=> `${x.date ? x.date.slice(8,10) + '.' + x.date.slice(5,7) : ''} ${escapeHtml(x.category||'')}${x.comment ? ' · ' + escapeHtml(String(x.comment).slice(0,40)) : ''} — ${formatMoney(Number(x.amount)||0)}`).join('<br>'))}
+      ${c.manual ? row('Материалы (поле «Себестоимость» выше)', c.manual) : ''}
+      <div style="border-top:1px solid var(--line);margin-top:4px;padding-top:4px;">${row('Итого себестоимость', c.total)}${c.rev ? row('Маржа (выручка − себестоимость)', c.margin) : ''}</div>
+      ${c.tasks.length ? `<div style="margin-top:6px;font-size:12px;"><b>Задачи мастеров по заказу:</b><br>${c.tasks.map(t=> `${t.done ? '✅' : t.notDone ? '✖' : '⬜'} ${t.ds ? t.ds.slice(8,10) + '.' + t.ds.slice(5,7) : ''} ${escapeHtml(t.master||'')}: ${escapeHtml(String(t.text||'').slice(0,60))}`).join('<br>')}</div>` : ''}
+      <div style="font-size:11px;color:var(--ink-soft);margin-top:6px;">Расход привязывается к заказу в Книге (поле «Привязать к заказу»), оплата за работу — в дне мастера в «Графике мастеров».</div>
+    </div>`;
+  }
+  // 💵 сколько выдать из кассы привлечённым мастерам за день: их МК (не в слоте пакета) + оплата за работу
+  function salDayDue(ds){
+    const by = {};
+    const add = (name, item)=>{ const k = mdtNorm(name); if(!k) return; (by[k] = by[k] || { name: String(name).trim(), sum: 0, items: [], lastEnd: 0 }); by[k].sum += item.amount; by[k].items.push(item); if(item.end) by[k].lastEnd = Math.max(by[k].lastEnd, item.end); };
+    (state.events||[]).filter(e=> e && e.date === ds && ['confirmed','tentative','offsite'].includes(e.status || 'confirmed')).forEach(e=>{
+      let hs = []; try{ hs = eventHostsWithPay(e); }catch(err){}
+      const st = mdtMin(e.time); const end = st === null || st === undefined ? 0 : st + (Number(e.duration)||120);
+      hs.forEach(h=>{ if(!(Number(h.pay) > 0) || !isAttractedMaster(h.name, ds)) return; add(h.name, { kind:'mk', ref: e.id, label: `МК «${e.title||'МК'}»${e.time ? ' ' + e.time : ''}`, amount: Number(h.pay), end }); });
+    });
+    workPayList(ds).forEach(a=>{ if(!(Number(a.amount) > 0) || !isAttractedMaster(a.masterName, ds)) return; add(a.masterName, { kind:'work', ref: a.id, label: 'работа' + (a.comment ? ': ' + String(a.comment).replace(/^Работа на смене:?\s*/,'').slice(0, 40) : ''), amount: Number(a.amount), end: mdtMin(String(a.workPay.slot||'').split('-')[1]) || 0 }); });
+    return Object.values(by).filter(x=> x.sum > 0);
+  }
+  function salDayPaid(ds, name){ return (state.expenses||[]).filter(x=> x && x.category === 'Зарплата' && x.salaryDayDs === ds && mdtNorm(x.master) === mdtNorm(name)).reduce((s,x)=> s + (Number(x.amount)||0), 0); }
   function smCanSelfPick(){ const me = msMyName(); return state.currentRole === 'master' && !!me && isSeniorMasterName(me); }
   function openSeniorMasterSlots(ym){
     const me = String(msMyName() || '').trim();
@@ -45654,6 +45985,19 @@
   function mdtAutoTasks(ds, slot, master){
     const out = []; const evs = mdtEvents(ds, slot, master).filter(x=> x.inSlot); const today = todayStr();
     const mk = (kind, ref, text, time, mins, autoDone, note)=> out.push({ id: 'auto:' + kind + ':' + ref + ':' + mdtShiftKey(ds, slot, master), ds, slot, master, text, time: time || '', mins: mins || 0, authorRole:'auto', virtual:true, autoDone: !!autoDone, note: note || '', kind });
+    // 📝 «Сдать отчёт» — по КАЖДОМУ МК мастера в этот день: и в часы слота, и вне их (такие МК вешаем на первую смену дня,
+    // чтобы задача не задвоилась при двух сменах). Раньше МК вне часов слота и будущие смены оставались без этой задачи.
+    try{
+      const daySlots = (typeof masterSlotsOfOn === 'function' ? masterSlotsOfOn(ds, master) : []).slice().sort((a,b)=> String(a).localeCompare(String(b)));
+      const firstSlot = daySlots.length ? daySlots[0] : slot;
+      mdtEvents(ds, slot, master).filter(x=> x.inSlot || slot === firstSlot).forEach(({ e, st, en })=>{
+        if(!['confirmed','tentative','offsite'].includes(e.status || 'confirmed')) return;
+        // срок отчёта — до 12:00 следующего дня после МК (стандарт мастеров)
+        const nd = addDaysIso(ds, 1);
+        mk('report', e.id, `📝 Сдать отчёт по МК «${e.title||'МК'}» ${mdtHM(st)} — до 12:00 ${lgDateDots(nd).slice(0,5)}`, mdtHM(Math.min(en, 23*60+59)), 5, hasMasterReport(e));
+        out[out.length - 1].dueAt = nd + 'T12:00';
+      });
+    }catch(err){}
     evs.forEach(({ e, st, en })=>{
       // съёмка из контент-плана: ТЗ привязано к этому МК
       (state.contentPosts||[]).filter(p=> p.shootEventId === e.id && !cpIsVk(p) && !p.twinOf).forEach(p=>{
@@ -45661,9 +46005,7 @@
         if(!need && (p.status||'') === '') return;
         mk('shoot', p.id, `🎥 Снять для ${n.label || 'поста'}: «${cpTitle(p)}»`, mdtHM(st), 15, !need, String(p.shootBrief||'').split('\n')[0]);
       });
-      // отчёт по прошедшему МК
-      if(['confirmed','tentative','offsite'].includes(e.status || 'confirmed') && ds <= today)
-        mk('report', e.id, `📝 Сдать отчёт по МК «${e.title||'МК'}» ${mdtHM(st)}`, mdtHM(Math.min(en, 23*60+59)), 5, hasMasterReport(e));
+      // отчёт по МК — виден заранее (и на будущих сменах), срок — конец МК
       // кино без фильма
       if(isCinemaEvent(e.title) && e.status !== 'cancelled')
         mk('film', e.id, `🎬 Выбрать фильм на ${mdtHM(st)}`, mdtHM(Math.max(0, st - 60)), 10, !!eventFilm(e));
@@ -45686,13 +46028,13 @@
     const byId = new Map(all.map(t=> [t.id, t]));
     const virt = [...mdtTplTasks(ds, slot, master), ...mdtRuleTasks(ds, slot, master), ...mdtShootTasks(ds, slot, master), ...mdtAutoTasks(ds, slot, master)].filter(v=>{ const s = byId.get(v.id); return !(s && s.deleted); })
       .map(v=>{ const s = byId.get(v.id); if(!s) return { ...v, done: !!v.autoDone, doneBy: v.autoDone ? 'автоматически' : '' };
-        return { ...v, ...s, text: v.text, links: v.links, time: s.time || v.time, virtual:true, autoDone: v.autoDone, done: !!(s.done || (v.autoDone && !s.notDone)) }; });
+        return { ...v, ...s, text: v.text, links: v.links, time: s.time || v.time, dueAt: v.dueAt || s.dueAt, virtual:true, autoDone: v.autoDone, done: !!(s.done || (v.autoDone && !s.notDone)) }; });
     const virtIds = new Set(virt.map(v=> v.id));
     const own = all.filter(t=> !t.deleted && !virtIds.has(t.id) && !/^(tpl|auto|rule):/.test(t.id));
     return [...own, ...virt];
   }
   // срок задачи: дата слота + «к ЧЧ:ММ», а без времени — конец слота
-  function mdtDue(t){ const tm = t.timeTo || t.time || String(t.slot||'').split('-')[1] || '22:00'; return new Date(t.ds + 'T' + (/^\d\d:\d\d$/.test(tm) ? tm : '22:00') + ':00'); }
+  function mdtDue(t){ if(t.dueAt && /^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(t.dueAt)) return new Date(t.dueAt + ':00'); const tm = t.timeTo || t.time || String(t.slot||'').split('-')[1] || '22:00'; return new Date(t.ds + 'T' + (/^\d\d:\d\d$/.test(tm) ? tm : '22:00') + ':00'); }
   function mdtStatus(t){ if(t.notDone) return 'notdone'; if(t.done) return 'done'; return mdtDue(t) < new Date() ? 'overdue' : 'open'; }
   // запись/обновление задачи в хранилище (шаблонные и авто «материализуются» при первой отметке)
   // 💬 переписка внутри задачи: старый одиночный комментарий показываем первым сообщением
@@ -45953,7 +46295,7 @@
     document.querySelectorAll('#mday-overlay').forEach(x=> x.remove());
     const wrap = document.createElement('div'); wrap.id = 'mday-overlay'; wrap.className = 'ts-overlay';
     document.body.appendChild(wrap);
-    const ui = { ds, slot, master, time:'', timeTo:'', text:'', mins:0, needPhoto:false, open:'', edit:'', qedit:'', links:[] };
+    const ui = { ds, slot, master, time:'', timeTo:'', text:'', mins:0, needPhoto:false, open:'', edit:'', qedit:'', links:[], order:'', wpAmount:'', wpNote:'', wpOrder:'' };
     const close = ()=>{ wrap.remove(); if(state.view === 'masters' || state.view === 'today') render(); };
     wrap.onclick = (e)=>{ if(e.target === wrap) close(); };
     const save = async ()=>{ try{ await saveMasterDayTasks(); }catch(e){ showToast('Не удалось сохранить', 'error'); } };
@@ -45976,6 +46318,27 @@
       const isMe = mdtNorm(msMyName()) === mdtNorm(master);
       const canTick = canAdd || isMe;
       const canChat = canTick || ['owner','admin','assistant'].includes(role);
+      const canOrd = canAdd || ['owner','admin','assistant'].includes(role);
+      // 💰 оплата за работу на смене (привлечённым — к выдаче из кассы в этот же день) + что положено за МК
+      const wpBlockHtml = ()=>{
+        const ed = roleCanEditMasterShifts(role); const list = workPayList(ds, slot, master); const att = isAttractedMaster(master, ds);
+        if(!ed && !(isMe || ['owner','admin','assistant'].includes(role))) return '';
+        const due = salDayDue(ds).find(x=> mdtNorm(x.name) === mdtNorm(master)); const paid = salDayPaid(ds, master);
+        if(!ed && !list.length && !due) return '';
+        const sum = list.reduce((a,x)=> a + (Number(x.amount)||0), 0);
+        return `${MKIND_CSS}<div style="border:1px solid ${att ? '#B7D0EE' : '#E6D39A'};background:${att ? '#F3F8FE' : '#FFFBEF'};border-radius:10px;padding:8px 12px;margin:8px 16px 0;border-radius:12px;font-size:13px;">
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;"><b>💰 Оплата за работу</b>${masterKindBadge(master, ds)}<span style="color:var(--ink-soft);font-size:12px;">${att ? 'привлечённый мастер — выдаётся из кассы в день работы' : 'старший мастер — смена входит в пакет; сюда — только доплаты сверх пакета'}</span>
+            ${sum ? `<span style="margin-left:auto;">за работу на смене: <b>${formatMoney(sum)}</b></span>` : ''}</div>
+          ${list.map(a=> `<div style="display:flex;gap:8px;align-items:center;padding:3px 0;border-top:1px dashed var(--line);margin-top:3px;"><span>• ${escapeHtml(String(a.comment||'').replace(/^Работа на смене:?\s*/,'') || 'работа')}</span>${a.workPay.orderId ? orderChipHtml(a.workPay.orderId) : ''}<b style="margin-left:auto;">${formatMoney(Number(a.amount)||0)}</b>${ed ? `<button type="button" data-wp-del="${escapeHtml(a.id)}" title="Удалить начисление" style="border:none;background:transparent;color:var(--danger);cursor:pointer;">✕</button>` : ''}</div>`).join('')}
+          ${due ? `<div style="margin-top:4px;padding-top:4px;border-top:1px solid var(--line);">💵 К выдаче из кассы ${ds === todayStr() ? 'сегодня' : 'за ' + escapeHtml(lgDateDots(ds).slice(0,5))}: ${due.items.map(i=> escapeHtml(i.label) + ' — ' + formatMoney(i.amount)).join(' · ')} = <b>${formatMoney(due.sum)}</b> · ${paid >= due.sum ? '<span style="color:#2E7D32;font-weight:700;">✓ выдано</span>' : (paid ? 'выдано ' + formatMoney(paid) + ', осталось <b>' + formatMoney(due.sum - paid) + '</b>' : '<span style="color:var(--danger);">ещё не выдано</span> — задача у старшего администратора')}</div>` : ''}
+          ${ed ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;align-items:center;">
+            <input type="number" id="wp-amount" min="0" step="50" placeholder="Сумма, ₽" value="${escapeHtml(ui.wpAmount)}" style="width:110px;">
+            <input type="text" id="wp-note" placeholder="За что: подготовка заказа, упаковка…" value="${escapeHtml(ui.wpNote)}" style="flex:1;min-width:160px;">
+            ${(state.orders||[]).length ? `<select id="wp-order" style="flex:1;min-width:160px;">${orderSelectOptsHtml(ui.wpOrder).replace('— без заказа —', '📦 к заказу (необязательно)')}</select>` : ''}
+            <button type="button" class="btn btn-primary" id="wp-add">＋ Начислить</button></div>
+            <div style="font-size:11px;color:var(--ink-soft);margin-top:3px;">Начисление попадёт в ЗП мастера (Аналитика → Зарплата), а если выбран заказ — в его себестоимость.</div>` : ''}
+        </div>`;
+      };
       const canEditTask = (t)=> !t.virtual && !['auto','tpl','rule'].includes(t.authorRole) && (role === 'owner' || mdtCanEditTpl() || (canAdd && (t.authorRole === role || !MDT_ROLES[t.authorRole])));
       const space = (e)=> (getSpace(e.spaceId)||{});
       const timeOpts = (()=>{ const o = ['<option value="">в течение слота</option>']; for(let m = s0; m < s1; m += 30) o.push(`<option value="${mdtHM(m)}" ${ui.time===mdtHM(m)?'selected':''}>с ${mdtHM(m)}</option>`); return o.join(''); })();
@@ -46020,7 +46383,7 @@
           ${t.note ? `<div class="n">${mdtLinkify(t.note)}</div>` : ''}
           <div class="m">
             <span class="r" style="color:${R.color};background:${R.bg};">${R.icon} ${escapeHtml(R.label)}${t.author && t.author !== R.label ? ' · ' + escapeHtml(t.author) : ''}</span>
-            ${t.time ? `<span class="tm">⏰ ${t.timeTo ? escapeHtml(t.time) + '–' + escapeHtml(t.timeTo) : 'к ' + escapeHtml(t.time)}</span>` : ''}
+            ${t.dueAt ? `<span class="tm">⏰ срок до ${escapeHtml(t.dueAt.slice(11,16))} ${escapeHtml(t.dueAt.slice(8,10) + '.' + t.dueAt.slice(5,7))}</span>` : (t.time ? `<span class="tm">⏰ ${t.timeTo ? escapeHtml(t.time) + '–' + escapeHtml(t.timeTo) : 'к ' + escapeHtml(t.time)}</span>` : '')}
             ${Number(t.mins) && !t.timeTo ? `<span class="tm">⏱ ${mdtDur(Number(t.mins))}</span>` : ''}
             ${t.needPhoto ? `<span class="tm" title="Нужно фото-подтверждение">📷 нужно фото</span>` : ''}
             ${st === 'overdue' ? `<span class="late">просрочено</span>` : ''}
@@ -46028,6 +46391,8 @@
             ${t.notDone ? `<span class="nd">✕ не сделано: ${escapeHtml(t.reason || 'без причины')}</span>` : ''}
             ${(()=>{ const th = mdtThread(t); return th.length ? `<span class="cm" data-more="${escapeHtml(t.id)}" style="cursor:pointer;">💬 ${th.length} · ${escapeHtml(String(th[th.length-1].text).slice(0,40))}${String(th[th.length-1].text).length > 40 ? '…' : ''}</span>` : ''; })()}
             ${t.photoKey ? `<span class="cm">📷 фото</span>` : ''}
+            ${t.orderId ? orderChipHtml(t.orderId) : ''}
+            ${(t.done || t.notDone) && canChat && !isOpen ? `<button type="button" class="cm-add" data-more="${escapeHtml(t.id)}" title="Оставить комментарий к задаче" style="border:1px dashed var(--line-strong);background:transparent;border-radius:8px;font-size:11.5px;padding:1px 7px;cursor:pointer;color:var(--ink-soft);">💬 ${mdtThread(t).length ? 'ответить' : 'комментарий'}</button>` : ''}
             <span style="margin-left:auto;display:flex;gap:4px;">
               ${canEditTask(t) ? `<button class="qed-btn" data-qedit="${escapeHtml(t.id)}" title="Изменить задачу (текст, время, ссылки)">✎</button>` : ''}
               <button class="more" data-more="${escapeHtml(t.id)}" title="Чат по задаче, фото, «не сделано»">${isOpen ? '▴' : '⋯'}</button>
@@ -46046,6 +46411,7 @@
               ${t.notDone ? `<button class="btn btn-ghost" data-reopen="${escapeHtml(t.id)}">↺ Вернуть в работу</button>` : `<button class="btn btn-ghost" data-notdone="${escapeHtml(t.id)}">✕ Не сделано…</button>`}
             </div>` : ''}
             ${canEditTask(t) ? `<div class="row"><button type="button" class="btn btn-ghost" data-qedit="${escapeHtml(t.id)}">✎ Изменить задачу</button></div>` : ''}
+            ${canOrd ? `<div class="row" style="align-items:center;"><span style="font-size:12.5px;">📦 Заказ:</span><select data-ord="${escapeHtml(t.id)}" style="flex:1;min-width:180px;font-size:12.5px;">${orderSelectOptsHtml(t.orderId || '')}</select></div>` : ''}
           </div>` : ''}
         </div>`; };
       const groups = [
@@ -46069,6 +46435,7 @@
         ${tasks.length ? `<div class="mday-prog"><i style="width:${Math.round(done / tasks.length * 100)}%;"></i></div>` : ''}
         ${overload ? `<div class="mday-over">⚠ Задач на ${mdtDur(allMins)}, а свободного от МК времени — ${mdtDur(freeMin)}. Перенесите часть задач или снимите лишнее.</div>` : ''}
         ${attBlockHtml(ds, slot, master)}
+        ${wpBlockHtml()}
         <div class="mday-body">
           <div class="mday-tl-wrap">
             <div class="mday-cap">Шкала слота</div>
@@ -46096,6 +46463,7 @@
               <div class="mday-add-row"><select id="mday-time">${timeOpts}</select>${ui.time ? `<select id="mday-to" title="До какого времени">${toOpts}</select>` : `<select id="mday-mins" title="Сколько займёт">${MDT_MINS.map(m=> `<option value="${m}" ${ui.mins===m?'selected':''}>${m ? '⏱ ' + mdtDur(m) : '⏱ время не знаю'}</option>`).join('')}</select>`}</div>
               ${ui.time && ui.timeTo ? `<div style="font-size:11.5px;color:var(--ink-soft);margin:6px 0 2px;">Задача встанет на шкалу слота с ${escapeHtml(ui.time)} до ${escapeHtml(ui.timeTo)} · ${mdtDur(mdtMin(ui.timeTo) - mdtMin(ui.time))}</div>` : ''}
               ${mdtLinksEdHtml(ui.links, 'add')}
+              ${(state.orders||[]).length ? `<div class="mday-add-row"><select id="mday-order" title="Связать задачу с заказом" style="flex:1;">${orderSelectOptsHtml(ui.order).replace('— без заказа —', '📦 связать с заказом (необязательно)')}</select></div>` : ''}
               <div class="mday-add-row"><label style="font-size:12.5px;display:flex;gap:6px;align-items:center;flex:1;"><input type="checkbox" id="mday-photo" ${ui.needPhoto?'checked':''}> 📷 нужно фото-подтверждение</label><button class="btn btn-primary" id="mday-add">＋ Добавить</button></div>
               <div class="mday-tpl">${(MDT_TEMPLATES[role]||[]).map(x=> `<button type="button" data-tpl="${escapeHtml(x)}">${escapeHtml(x)}</button>`).join('')}</div>
               ${tasks.some(t=> !t.done && !t.notDone && !t.virtual) && next ? `<button type="button" class="mday-move" id="mday-move">↪ Перенести невыполненное (${tasks.filter(t=> !t.done && !t.notDone && !t.virtual).length}) на следующую смену ${escapeHtml(lgDateDots(next.ds).slice(0,5))}</button>` : ''}
@@ -46134,6 +46502,29 @@
       const tosel = wrap.querySelector('#mday-to'); if(tosel) tosel.onchange = ()=>{ ui.timeTo = tosel.value; const t = wrap.querySelector('#mday-text'); if(t) ui.text = t.value; draw(); };
       wrap.querySelectorAll('[data-tblk]').forEach(x=> x.onclick = ()=>{ ui.open = x.dataset.tblk; draw(); const el = wrap.querySelector(`[data-more="${CSS.escape(x.dataset.tblk)}"]`); if(el) el.scrollIntoView({ block:'center', behavior:'smooth' }); });
       const msel = wrap.querySelector('#mday-mins'); if(msel) msel.onchange = ()=>{ ui.mins = Number(msel.value)||0; };
+      const osel = wrap.querySelector('#mday-order'); if(osel) osel.onchange = ()=>{ ui.order = osel.value; };
+      { const a = wrap.querySelector('#wp-amount'), n = wrap.querySelector('#wp-note'), o = wrap.querySelector('#wp-order');
+        if(a) a.oninput = ()=>{ ui.wpAmount = a.value; }; if(n) n.oninput = ()=>{ ui.wpNote = n.value; }; if(o) o.onchange = ()=>{ ui.wpOrder = o.value; };
+        const b = wrap.querySelector('#wp-add'); if(b) b.onclick = async ()=>{
+          const amount = Math.round(Number(a.value) || 0); const note = String(n.value||'').trim();
+          if(amount <= 0){ a.focus(); showToast('Впишите сумму', 'error'); return; }
+          if(!note){ n.focus(); showToast('Напишите, за какую работу', 'error'); return; }
+          b.disabled = true;
+          state.salaryAdjustments = state.salaryAdjustments || [];
+          state.salaryAdjustments.push({ id: uid(), date: ui.ds, masterName: master, amount, eventId: '', comment: 'Работа на смене: ' + note,
+            workPay: { ds: ui.ds, slot: ui.slot, orderId: (o && o.value) || '' }, addedBy: mdtMe(), addedAt: new Date().toISOString() });
+          ui.wpAmount = ''; ui.wpNote = ''; ui.wpOrder = ''; draw();
+          try{ await saveSalaryAdjustments(); showToast('💰 Начислено ' + formatMoney(amount)); }catch(e){ showToast('Не удалось сохранить — проверьте интернет', 'error'); }
+          try{ recordAction('Оплата за работу: ' + master + ' — ' + formatMoney(amount), note); }catch(e){}
+        };
+      }
+      wrap.querySelectorAll('[data-wp-del]').forEach(x=> x.onclick = async ()=>{
+        if(x.dataset.sure !== '1'){ x.dataset.sure = '1'; x.textContent = 'удалить?'; setTimeout(()=>{ if(x.isConnected){ x.dataset.sure = ''; x.textContent = '✕'; } }, 3000); return; }
+        state.salaryAdjustments = (state.salaryAdjustments||[]).filter(a=> a.id !== x.dataset.wpDel); draw();
+        try{ await saveSalaryAdjustments(); }catch(e){ showToast('Не удалось сохранить', 'error'); }
+      });
+      wrap.querySelectorAll('[data-ord]').forEach(sel=> sel.onchange = async ()=>{ const t = byId(sel.dataset.ord); if(!t) return; mdtUpsert(t, { orderId: sel.value || '' }); draw(); await save(); showToast(sel.value ? '📦 Задача связана с заказом' : 'Связь с заказом убрана'); });
+      wrap.querySelectorAll('[data-open-order]').forEach(a=> a.onclick = (ev)=>{ ev.preventDefault(); ev.stopPropagation(); const o = orderById(a.dataset.openOrder); if(!o) return; wrap.remove(); requireUnlock(()=>{ state.modal = { type:'order', order:{ ...o }, isNew:false }; render(); }); });
       const ph = wrap.querySelector('#mday-photo'); if(ph) ph.onchange = ()=>{ ui.needPhoto = ph.checked; };
       wrap.querySelectorAll('[data-tpl]').forEach(x=> x.onclick = ()=>{ ui.text = x.dataset.tpl; draw(); const t = wrap.querySelector('#mday-text'); if(t){ t.focus(); t.setSelectionRange(t.value.length, t.value.length); } });
       // ссылки в форме новой задачи: держим в ui, чтобы не терялись при перерисовке
@@ -46144,10 +46535,10 @@
         const addEd = wrap.querySelector('[data-lked="add"]');
         if(mdtLinksBad(addEd)){ showToast('Ссылка не похожа на адрес — проверьте (например, https://…)', 'error'); return; }
         const links = mdtCleanLinks(mdtLinksRaw(addEd));
-        state.masterDayTasks = [...(state.masterDayTasks||[]), { id: uid(), ds: ui.ds, slot: ui.slot, master, text, time: ui.time || '', timeTo: ui.time && ui.timeTo ? ui.timeTo : '', mins: ui.time && ui.timeTo ? Math.max(0, mdtMin(ui.timeTo) - mdtMin(ui.time)) : (ui.mins || 0), needPhoto: !!ui.needPhoto, links, author: mdtMe(), authorRole: role, createdAt: new Date().toISOString(), done:false }];
+        state.masterDayTasks = [...(state.masterDayTasks||[]), { id: uid(), ds: ui.ds, slot: ui.slot, master, text, time: ui.time || '', timeTo: ui.time && ui.timeTo ? ui.timeTo : '', mins: ui.time && ui.timeTo ? Math.max(0, mdtMin(ui.timeTo) - mdtMin(ui.time)) : (ui.mins || 0), needPhoto: !!ui.needPhoto, links, orderId: ui.order || "", author: mdtMe(), authorRole: role, createdAt: new Date().toISOString(), done:false }];
         const R = MDT_ROLES[role];
         mdtPush('📋 Новая задача на смену ' + lgDateDots(ui.ds).slice(0,5), `${R.icon} ${R.label}: ${text}${ui.time ? (ui.timeTo ? ' (' + ui.time + '–' + ui.timeTo + ')' : ' (к ' + ui.time + ')') : ''}`, [master]);
-        ui.text = ''; ui.time = ''; ui.timeTo = ''; ui.mins = 0; ui.needPhoto = false; ui.links = []; draw();
+        ui.text = ''; ui.time = ''; ui.timeTo = ''; ui.mins = 0; ui.needPhoto = false; ui.links = []; ui.order = ''; draw();
         await save();
         try{ if(typeof recordAction === 'function') recordAction('Задача мастеру ' + master + ' на ' + lgDateDots(ui.ds) + ': ' + text); }catch(e){}
       };
@@ -46241,7 +46632,9 @@
       wrap.querySelectorAll('[data-notdone]').forEach(b=> b.onclick = async ()=>{
         const t = byId(b.dataset.notdone); if(!t) return;
         const reason = prompt('Почему не сделано? (увидят руководитель и старший администратор)', ''); if(reason === null) return;
-        mdtUpsert(t, { notDone:true, reason: reason.trim(), done:false, doneAt: new Date().toISOString(), doneBy: mdtMe() }); ui.open = ''; draw(); await save();
+        mdtUpsert(t, { notDone:true, reason: reason.trim(), done:false, doneAt: new Date().toISOString(), doneBy: mdtMe() }); ui.open = t.id; draw();
+        { const ta = wrap.querySelector(`[data-chat="${CSS.escape(t.id)}"]`); if(ta) ta.placeholder = 'Комментарий: что помешало, что нужно, когда сделаете…'; }
+        await save();
       });
       wrap.querySelectorAll('[data-reopen]').forEach(b=> b.onclick = async ()=>{ const t = byId(b.dataset.reopen); if(!t) return; mdtUpsert(t, { notDone:false, reason:'', doneAt:'', doneBy:'' }); draw(); await save(); });
       wrap.querySelectorAll('[data-del]').forEach(x=> x.onclick = async ()=>{
@@ -46286,6 +46679,13 @@
       const me = msMyName(); if(!me) return out;
       try{ mdtShiftsOf(me).filter(x=> x.ds === today || x.ds === yest).sort((a,b)=> b.ds.localeCompare(a.ds)).forEach(x=>{
         mdtAllTasks(x.ds, x.slot, me).forEach(t=>{ if(mdtStatus(t) === 'overdue') out.push({ src:'mdt', id: t.id, ds: x.ds, yest: x.ds !== today, slot: x.slot, master: me }); }); }); }catch(e){ console.warn('cla mdt', e); }
+      // МК без смены в графике мастеров (например, привлечённый мастер): отчёта не было в чек-листе — напоминаем здесь
+      try{ [today, yest].forEach(ds=>{
+        if(masterSlotsOfOn(ds, me).length) return;
+        (state.events||[]).filter(e=> e && e.date === ds && ['confirmed','tentative','offsite'].includes(e.status || 'confirmed') && isMyEventForReport(e) && !hasMasterReport(e)).forEach(e=>{
+          const end = new Date(addDaysIso(ds, 1) + 'T12:00:00').getTime(); // отчёт — до 12:00 следующего дня
+          if(Date.now() > end) out.push({ src:'rep', id: 'rep:' + e.id, ds, yest: ds !== today, eventId: e.id });
+        }); }); }catch(e){ console.warn('cla rep', e); }
       return out;
     }
     const list = aclOwnList(role); if(!list || !ACL_LISTS[list]) return out;
@@ -46313,6 +46713,8 @@
   }
   function claFindTask(it){
     try{
+      if(it.src === 'rep'){ const e = (state.events||[]).find(x=> x.id === it.eventId); if(!e) return null;
+        return { id: it.id, text: `📝 Сдать отчёт по МК «${e.title || 'МК'}» ${e.time || ''}`, done: hasMasterReport(e), authorRole: 'auto', event: null, _ev: e }; }
       if(it.src === 'mdt') return mdtAllTasks(it.ds, it.slot, it.master).find(t=> t.id === it.id) || null;
       return aclTasks(it.ds, it.list).find(t=> t.id === it.id) || null;
     }catch(e){ return null; }
@@ -46320,25 +46722,26 @@
   // что можно сделать с пунктом прямо в окне: отметить / сфоткать / только открыть раздел
   function claMode(it, t){
     if(!t) return 'gone';
+    if(it.src === 'rep') return 'go';
     if(it.src === 'mdt'){ if(t.authorRole === 'auto') return 'go'; if(t.needPhoto && !t.photoKey) return 'photo'; return 'tick'; }
-    if(ACL_CASH_AUTO.includes(t.auto) || aclIsWineTask(t) || t.prepAuto) return 'go';
+    if(ACL_CASH_AUTO.includes(t.auto) || aclIsWineTask(t) || (t.prepAuto && t.kind !== 'drinks')) return 'go';
     if(aclNeedPhoto(t) && !t.photoKey) return 'photo';
     return 'tick';
   }
   function claWhen(iso){ try{ const d = new Date(iso); return pad(d.getHours()) + ':' + pad(d.getMinutes()); }catch(e){ return ''; } }
   function claLate(t, it){
-    try{ const due = it.src === 'mdt' ? mdtDue(t) : aclDue(t); const m = Math.round((Date.now() - due.getTime()) / 60000); const hm = pad(due.getHours()) + ':' + pad(due.getMinutes());
+    try{ const due = it.src === 'rep' ? new Date(addDaysIso(t._ev.date, 1) + 'T12:00:00') : (it.src === 'mdt' ? mdtDue(t) : aclDue(t)); const m = Math.round((Date.now() - due.getTime()) / 60000); const hm = pad(due.getHours()) + ':' + pad(due.getMinutes());
       if(it.yest) return (it.src === 'mdt' ? 'смена ' : '') + lgDateDots(it.ds).slice(0,5) + ' · до ' + hm;
       return 'срок был до ' + hm + (m >= 1 ? ' · просрочено на ' + mdtDur(m) : ''); }catch(e){ return ''; }
   }
-  function claThread(it, t){ return it.src === 'mdt' ? mdtThread(t) : (Array.isArray(t.thread) ? t.thread : []); }
+  function claThread(it, t){ if(it.src === 'rep') return []; return it.src === 'mdt' ? mdtThread(t) : (Array.isArray(t.thread) ? t.thread : []); }
   function claItemHtml(it){
     const t = claFindTask(it); if(!t) return '';
     const mode = claMode(it, t); const done = !!t.done; const id = escapeHtml(it.id);
     const from = it.src === 'mdt' && t.authorRole && MDT_ROLES[t.authorRole] ? 'от: ' + MDT_ROLES[t.authorRole].label.toLowerCase() + ' · ' : (it.src === 'mdt' && t.authorRole === 'tpl' ? 'шаблон смены · ' : '');
     const meta = done ? `✓ ${escapeHtml(t.doneBy || 'отмечено')}${t.doneAt ? ' · ' + escapeHtml(claWhen(t.doneAt)) : ''}` : escapeHtml(from + claLate(t, it));
     const act = done ? '' : (mode === 'photo' ? `<div class="cla-act"><label class="cla-abtn">📷 Нужно фото — сфотографировать<input type="file" accept="image/*" capture="environment" data-cla-photo="${id}" style="display:none;"></label></div>`
-      : mode === 'go' ? `<div class="cla-act"><button type="button" class="cla-abtn" data-cla-go="${id}">↗ ${it.src === 'mdt' ? 'Открыть смену' : (ACL_CASH_AUTO.includes(t.auto) ? 'Делается в «Кассе» — открыть' : 'Открыть в чек-листе')}</button></div>` : '');
+      : mode === 'go' ? `<div class="cla-act"><button type="button" class="cla-abtn" data-cla-go="${id}">↗ ${it.src === 'rep' ? '📝 Написать отчёт' : it.src === 'mdt' ? (/^auto:report:/.test(it.id) ? '📝 Написать отчёт' : 'Открыть смену') : (ACL_CASH_AUTO.includes(t.auto) ? 'Делается в «Кассе» — открыть' : 'Открыть в чек-листе')}</button></div>` : '');
     const th = claThread(it, t);
     const msgs = th.map(m=> `<div class="cla-msg"><i>💬 ${escapeHtml(m.by||'—')} · ${escapeHtml(claWhen(m.at))}</i>${mdtLinkify(m.text)}</div>`).join('');
     const cmt = done ? `<div class="cla-cmt"><input type="text" data-cla-cin="${id}" placeholder="Комментарий к выполненному (необязательно)…"><button type="button" data-cla-csend="${id}">Отправить</button></div>` : '';
@@ -46407,6 +46810,11 @@
   }
   function claGoChecklist(it){
     claClose('go');
+    // «Сдать отчёт» — сразу форма отчёта по этому МК (мастеру не нужно искать мероприятие)
+    if(it && (it.src === 'rep' || (it.src === 'mdt' && /^auto:report:/.test(it.id)))){
+      const eid = it.src === 'rep' ? it.eventId : it.id.split(':')[2]; const e = (state.events||[]).find(x=> x.id === eid);
+      if(e && state.currentRole === 'master' && isMyEventForReport(e)){ state.modal = { type:'quick-report', event:{ ...e } }; render(); return; }
+    }
     if(it && it.src === 'mdt'){ try{ openMasterDay(it.ds, it.slot, it.master); }catch(e){} return; }
     if(it){ state.aclList = it.list; state.aclDate = it.ds; }
     state.aclTab = 'day'; state.aclForm = null; state.modal = null; state.view = 'adminshift'; render(); try{ window.scrollTo(0,0); }catch(e){}
@@ -46546,11 +46954,11 @@
     const ds = todayStr(); const m = masterShiftMap(ds); const slots = Object.keys(m).sort(slotSort);
     if(!slots.length) return '';
     const now = new Date(); const nowMin = now.getHours()*60 + now.getMinutes();
-    return `<div class="today-slots no-print"><div class="today-slots-h">🎨 Мастера на сменах сегодня</div>
+    return `${MKIND_CSS}<div class="today-slots no-print"><div class="today-slots-h">🎨 Мастера на сменах сегодня</div>
       ${slots.map(sl=>{ const [a,b] = sl.split('-'); const live = nowMin >= (mdtMin(a)||0) && nowMin < (mdtMin(b)||0);
         return `<div class="today-slot-row"><span class="sl${live ? ' live' : ''}">${escapeHtml(slotLabel(sl))}${live ? ' · идёт' : ''}</span>${m[sl].map(n=>{
           const ts = mdtAllTasks(ds, sl, n); const dn = ts.filter(t=> t.done).length; const late = ts.filter(t=> mdtStatus(t) === 'overdue').length; const mk = mdtEvents(ds, sl, n).filter(x=> x.inSlot).length;
-          return `<button type="button" class="mday-chip" data-mday="${escapeHtml(ds + '|' + sl + '|' + n)}"><b>${escapeHtml(n)}</b> <span class="mday-badge">${mk ? '🎨' + mk + ' ' : ''}📋${dn}/${ts.length}${late ? ` <span style="color:var(--danger);">⚠${late}</span>` : ''}</span></button>`; }).join('')}</div>`; }).join('')}
+          return `<button type="button" class="mday-chip" data-mday="${escapeHtml(ds + '|' + sl + '|' + n)}"><b>${escapeHtml(n)}</b>${masterKindBadge(n, ds)} <span class="mday-badge">${mk ? '🎨' + mk + ' ' : ''}📋${dn}/${ts.length}${late ? ` <span style="color:var(--danger);">⚠${late}</span>` : ''}</span></button>`; }).join('')}</div>`; }).join('')}
     </div>`;
   }
   // имя сотрудника для адресных push (мастеру — его задачи)
@@ -46591,7 +46999,7 @@
         ${csCanEdit() ? `<button class="btn btn-ghost" type="button" onclick="window.__csOpen && window.__csOpen()">🎬 Съёмка контента${csUpcoming().length ? ' · ' + csUpcoming().length : ''}</button>` : ''}
       </div>
       ${state.msTab === 'stats' && mdtCanSeeAnalytics() ? renderMasterShiftAnalytics() + '<!--ms-stats-end-->' : ''}
-      ${state.msTab === 'stats' ? '' : msFocusHtml()}
+      ${state.msTab === 'stats' ? '' : masterKindLegendHtml() + msFocusHtml()}
       ${me && state.currentRole === 'master' ? (()=>{ const tm = mine.filter(x=> x.ds === today); if(!tm.length) return '';
         return `<div style="background:#EEF3E2;border:1px solid #B9C79A;border-radius:10px;padding:10px 12px;margin-bottom:10px;font-size:13.5px;">${tm.map(x=>{ const A = attInfo(x.ds, x.k, msMyName()); const r = A.r || {};
           return `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:2px 0;"><b>Сегодня смена ${escapeHtml(slotLabelFull(x.k))}</b>
@@ -46611,11 +47019,11 @@
               <b style="font-size:14px;">${DOW_SHORT[w]}, ${d.getDate()} ${MONTHS_GEN[d.getMonth()]}</b>
               ${special ? `<span style="font-size:11px;color:var(--ink-soft);">особое время</span>` : ''}${canEd ? `<span style="font-size:12px;color:var(--ink-soft);">✎</span>` : ''}
             </div>
-            ${slots.length ? slots.map(k=>`<div style="display:flex;gap:8px;font-size:13px;line-height:1.5;"><span style="min-width:52px;color:var(--ink-soft);font-variant-numeric:tabular-nums;">${slotLabel(k)}</span><span style="display:flex;flex-wrap:wrap;gap:4px;">${(m[k]||[]).length ? m[k].map(n=> mdtCanView() ? `<button type="button" class="mday-chip" data-mday="${escapeHtml(ds + '|' + k + '|' + n)}" title="День мастера: мастер-классы и задачи">${nameHtml(n)}${mdtBadgeHtml(ds, k, n)}</button>` : `<span style="margin-right:6px;">${nameHtml(n)}</span>`).join('') : '<span style="color:var(--ink-soft);">—</span>'}</span></div>`).join('') : `<div style="font-size:12.5px;color:var(--ink-soft);">выходной</div>`}
+            ${slots.length ? slots.map(k=>`<div style="display:flex;gap:8px;font-size:13px;line-height:1.5;"><span style="min-width:52px;color:var(--ink-soft);font-variant-numeric:tabular-nums;">${slotLabel(k)}</span><span style="display:flex;flex-wrap:wrap;gap:4px;">${(m[k]||[]).length ? m[k].map(n=> mdtCanView() ? `<button type="button" class="mday-chip" data-mday="${escapeHtml(ds + '|' + k + '|' + n)}" title="День мастера: мастер-классы и задачи">${nameHtml(n)}${masterKindBadge(n, ds)}${mdtBadgeHtml(ds, k, n)}</button>` : `<span style="margin-right:6px;">${nameHtml(n)}${masterKindBadge(n, ds)}</span>`).join('') : '<span style="color:var(--ink-soft);">—</span>'}</span></div>`).join('') : `<div style="font-size:12.5px;color:var(--ink-soft);">выходной</div>`}
           </div>`;
         }).join('')}
       </div>
-      ${cntNames.length ? `<div style="margin-top:14px;font-size:12.5px;color:var(--ink-soft);"><b style="color:var(--ink);">Смен за месяц:</b> ${cntNames.map(n=> `${escapeHtml(n)} — ${cnt[n]}`).join(' · ')}</div>` : ''}
+      ${cntNames.length ? `<div style="margin-top:14px;font-size:12.5px;color:var(--ink-soft);"><b style="color:var(--ink);">Смен за месяц:</b> ${cntNames.map(n=> `${escapeHtml(n)}${masterKindBadge(n, all[0])} — ${cnt[n]}`).join(' · ')}</div>` : ''}
       ${mdtCanView() ? `<div style="margin-top:6px;font-size:11.5px;color:var(--ink-soft);">Нажмите на имя мастера — откроется его день: мастер-классы на шкале слота и чек-лист задач (🎨 — МК в слоте, 📋 — задачи выполнено/всего).</div>` : ''}
       ${canEd ? `<div style="margin-top:6px;font-size:11.5px;color:var(--ink-soft);">Нажмите на день, чтобы изменить. Время слотов (например, 12–17 и 17–22) меняется кнопкой «⚙ Время слотов».</div>` : ''}
     `;
@@ -46662,7 +47070,7 @@
     const slotSet = new Set(); dates.forEach(ds=> masterSlotsPlanned(ds).forEach(k=> slotSet.add(k)));
     const slotsAll = [...slotSet].sort(slotSort);
     const chosenSlots = M.slots || slotsAll;
-    const names = masterNamesList(M.names);
+    const names = masterNamesList(M.names).sort((a,b)=> (isAttractedMaster(a, dates[0]) ? 1 : 0) - (isAttractedMaster(b, dates[0]) ? 1 : 0));
     const nameSet = new Set(M.names.map(n=>n.toLowerCase()));
     const first = new Date(y, mo, 1); const lead = (first.getDay() + 6) % 7;
     const cells = []; for(let i=0;i<lead;i++) cells.push('<div></div>');
@@ -46679,8 +47087,9 @@
         <div class="modal-head"><h3>Назначить на несколько дней</h3><button class="modal-close">×</button></div>
         <div class="modal-body">
           <div style="font-weight:700;font-size:13px;margin:0 0 6px;">1. Кто</div>
+          ${masterKindLegendHtml()}
           <div style="display:flex;flex-wrap:wrap;gap:6px;">
-            ${names.map(nm=>`<label style="display:inline-flex;align-items:center;gap:5px;border:1px solid ${nameSet.has(nm.toLowerCase())?'var(--accent)':'var(--line-strong)'};border-radius:14px;padding:4px 10px;font-size:13px;cursor:pointer;"><input type="checkbox" class="mb-name" value="${escapeHtml(nm)}" ${nameSet.has(nm.toLowerCase())?'checked':''}> ${escapeHtml(nm)}</label>`).join('')}
+            ${names.map(nm=>`<label style="display:inline-flex;align-items:center;gap:5px;border:1px solid ${nameSet.has(nm.toLowerCase())?'var(--accent)':'var(--line-strong)'};border-radius:14px;padding:4px 10px;font-size:13px;cursor:pointer;"><input type="checkbox" class="mb-name" value="${escapeHtml(nm)}" ${nameSet.has(nm.toLowerCase())?'checked':''}> ${escapeHtml(nm)}${masterKindBadge(nm, dates[0])}</label>`).join('')}
           </div>
           <div style="display:flex;gap:6px;margin-top:6px;"><input type="text" id="mb-extra" placeholder="Другое имя" style="flex:1;font-size:12.5px;"><button type="button" class="btn btn-ghost" id="mb-extra-add">Добавить</button></div>
 
@@ -47552,7 +47961,7 @@
               const sum = linkedIncomes.reduce((s,i)=> s+((i.amount!==undefined&&i.amount!==null&&!isNaN(i.amount))?Number(i.amount):0), 0);
               return `<div style="margin-top:10px;padding:8px 10px;background:var(--paper-2);border-radius:var(--radius);font-size:12px;color:var(--ink-soft);">
                 💰 В «Книге» привязано записей: ${linkedIncomes.length} на сумму ${formatMoney(sum)}
-                <div style="margin-top:4px;">${linkedIncomes.map(i=>`${formatDateText(i.date)} · ${escapeHtml(i.operation)} · ${formatMoney(i.amount||0)} · ${escapeHtml(i.account)}`).join('<br>')}</div>
+                <div style="margin-top:4px;">${linkedIncomes.map(i=>`${formatDateText(i.date)} · ${escapeHtml(i.operation)} · ${formatMoney(i.amount||0)} · ${escapeHtml(accLabel(i.account))}`).join('<br>')}</div>
               </div>`;
             })()}
             <div id="quick-cert-controls" style="display:none;margin-top:10px;padding:10px;border:1px dashed var(--line-strong);border-radius:var(--radius);">
@@ -47629,7 +48038,7 @@
               const sum = linkedExpenses.reduce((s,x)=> s+((x.amount!==undefined&&x.amount!==null&&!isNaN(x.amount))?Number(x.amount):0), 0);
               return `<div style="margin-top:10px;padding:8px 10px;background:var(--paper-2);border-radius:var(--radius);font-size:12px;color:var(--ink-soft);">
                 🧾 В «Расходах» привязано записей: ${linkedExpenses.length} на сумму ${formatMoney(sum)}
-                <div style="margin-top:4px;">${linkedExpenses.map(x=>`${formatDateText(x.date)} · ${escapeHtml(x.category)} · ${formatMoney(x.amount||0)} · ${escapeHtml(x.source)}`).join('<br>')}</div>
+                <div style="margin-top:4px;">${linkedExpenses.map(x=>`${formatDateText(x.date)} · ${escapeHtml(x.category)} · ${formatMoney(x.amount||0)} · ${escapeHtml(accLabel(x.source))}`).join('<br>')}</div>
               </div>`;
             })()}
           </div>
@@ -47738,7 +48147,7 @@
   // Работает и у роли «Администратор» (у неё карточка только для просмотра), и в обычной редактируемой карточке —
   // там оплата дополнительно попадает в открытую форму (hooks), чтобы последующее «Сохранить» её не затёрло.
   const QP_SOURCES = [
-    { key:'Точка',    label:'Точка',    icon:'💳', sub:'карта / QR / перевод', bg:'#75804F', fg:'#fff' },
+    { key:'Точка',    label:'Точка (QR-код)', icon:'💳', sub:'карта / QR / перевод', bg:'#75804F', fg:'#fff' },
     { key:'Наличные', label:'Наличные', icon:'💵', sub:'в кассу студии',      bg:'#E8B84B', fg:'#171512' },
   ];
   function qpRoleAllowed(role){ return ['owner','admin','assistant','hostess','manager'].includes(role); }
@@ -47939,7 +48348,7 @@
               <button type="button" class="qp-x" style="border:none;background:#fff;border-radius:50%;width:34px;height:34px;font-size:18px;cursor:pointer;color:#171512;">×</button>
             </div>
             ${done ? `<div style="background:#75804F;color:#fff;border-radius:14px;padding:12px 14px;margin-bottom:12px;display:flex;align-items:center;gap:10px;">
-                <span style="font-size:22px;">✓</span><div style="flex:1;"><div style="font-weight:800;">${formatMoney(done.amount)} · ${escapeHtml(done.source)}</div>
+                <span style="font-size:22px;">✓</span><div style="flex:1;"><div style="font-weight:800;">${formatMoney(done.amount)} · ${escapeHtml(accLabel(done.source))}</div>
                 <div style="font-size:12px;opacity:.9;">${escapeHtml(done.guestName || 'без гостя')} · записано в карточку и в «Книгу»</div></div>
                 <button type="button" class="qp-undo" style="border:1px solid rgba(255,255,255,.6);background:transparent;color:#fff;border-radius:10px;padding:6px 10px;cursor:pointer;font-family:inherit;font-size:12px;">↩ Отменить</button></div>` : ''}
             <div id="qp-gblock">${guestsBlockHtml()}</div>
@@ -48009,13 +48418,13 @@
           const tw = idx0 >= 0 ? findTwinPayment(state.events[idx0].payments, { amount, source, date: todayStr(), guestId: selGuest || '' }) : null;
           if(tw && pop._dupOk !== (amount + '|' + source)){
             const gg = selGuest ? (guestsNow().find(x=> x.id === selGuest)||{}).name : '';
-            err.innerHTML = `⚠ Такая оплата уже внесена: <b>${escapeHtml(twinPaymentText(tw, gg))}</b>. Если это вторая оплата — нажмите «${escapeHtml(source)}» ещё раз.`;
+            err.innerHTML = `⚠ Такая оплата уже внесена: <b>${escapeHtml(twinPaymentText(tw, gg))}</b>. Если это вторая оплата — нажмите «${escapeHtml(accLabel(source))}» ещё раз.`;
             err.style.display = 'block'; pop._dupOk = amount + '|' + source; return;
           } }
         const due = dueFor(selGuest);
         if(due !== null && due >= 0 && amount > due && !pop._overOk){
-          err.innerHTML = due > 0 ? `Это больше остатка (${formatMoney(due)}). Нажмите «${escapeHtml(source)}» ещё раз, если всё верно.`
-            : `Здесь уже всё оплачено. Если это доплата сверху — нажмите «${escapeHtml(source)}» ещё раз.`;
+          err.innerHTML = due > 0 ? `Это больше остатка (${formatMoney(due)}). Нажмите «${escapeHtml(accLabel(source))}» ещё раз, если всё верно.`
+            : `Здесь уже всё оплачено. Если это доплата сверху — нажмите «${escapeHtml(accLabel(source))}» ещё раз.`;
           err.style.display = 'block'; pop._overOk = true; return;
         }
         pop.querySelectorAll('button').forEach(b=> b.disabled = true);
@@ -49160,7 +49569,7 @@
         const guestForPayment = p.guestId ? guestListArr.find(g=>g.id===p.guestId) : null;
         return `
         <div class="payment-log-row" data-idx="${i}" style="display:flex;justify-content:space-between;align-items:center;font-size:12px;color:var(--ink-soft);font-family:var(--font-mono);">
-          <span>+${formatMoneyPrecise(p.amount)}${guestForPayment?' · '+escapeHtml(guestForPayment.name||'гость'):''}${p.source?' · '+escapeHtml(p.source):''}${p.type?' · '+(PAYMENT_TYPE_LABEL[p.type]||p.type):''}${p.date?' · '+formatDateText(p.date):(p.ts?' · '+new Date(p.ts).toLocaleString('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}):'')}${p.by ? ' · принял(а): ' + escapeHtml(p.by) : ''}</span>
+          <span>+${formatMoneyPrecise(p.amount)}${guestForPayment?' · '+escapeHtml(guestForPayment.name||'гость'):''}${p.source?' · '+escapeHtml(accLabel(p.source)):''}${p.type?' · '+(PAYMENT_TYPE_LABEL[p.type]||p.type):''}${p.date?' · '+formatDateText(p.date):(p.ts?' · '+new Date(p.ts).toLocaleString('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}):'')}${p.by ? ' · принял(а): ' + escapeHtml(p.by) : ''}</span>
           <button type="button" class="payment-del" data-idx="${i}" style="background:none;border:none;color:var(--danger);cursor:pointer;font-size:11px;font-family:var(--font-body);">убрать</button>
         </div>
       `;
@@ -49498,7 +49907,7 @@
                 ${gPayments.map(p=>{
                   const idx = paymentsArr.indexOf(p);
                   return `<div style="display:flex;justify-content:space-between;align-items:center;font-size:11.5px;color:var(--ink-soft);font-family:var(--font-mono);">
-                    <span>+${formatMoneyPrecise(p.amount)}${p.source?' · '+escapeHtml(p.source):''}${p.date?' · '+formatDateText(p.date):''}</span>
+                    <span>+${formatMoneyPrecise(p.amount)}${p.source?' · '+escapeHtml(accLabel(p.source)):''}${p.date?' · '+formatDateText(p.date):''}</span>
                     <button type="button" class="guest-payment-del" data-idx="${idx}" style="background:none;border:none;color:var(--danger);cursor:pointer;font-size:11px;font-family:var(--font-body);">убрать</button>
                   </div>`;
                 }).join('') || `<span style="font-size:11.5px;color:var(--ink-soft);">Пока нет оплат</span>`}
@@ -49507,7 +49916,7 @@
               <div style="display:flex;gap:6px;flex-wrap:wrap;">
                 <input type="date" class="guest-payment-date" data-gid="${g.id}" value="${todayStr()}" style="border:1px solid var(--line-strong);border-radius:var(--radius);padding:6px 8px;font-family:var(--font-body);font-size:12px;background:var(--paper);">
                 <select class="guest-payment-source" data-gid="${g.id}" style="border:1px solid var(--line-strong);border-radius:var(--radius);padding:6px 8px;font-family:var(--font-body);font-size:12px;background:var(--paper);">
-                  ${GUEST_PAYMENT_SOURCES.map(s=>`<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`).join('')}
+                  ${GUEST_PAYMENT_SOURCES.map(s=>`<option value="${escapeHtml(s)}">${escapeHtml(accLabel(s))}</option>`).join('')}
                 </select>
                 <input type="number" class="guest-payment-amount" data-gid="${g.id}" placeholder="Сумма" step="0.01" style="width:100px;border:1px solid var(--line-strong);border-radius:var(--radius);padding:6px 8px;font-family:var(--font-body);font-size:12px;background:var(--paper);">
                 <button type="button" class="guest-add-payment" data-gid="${g.id}" style="white-space:nowrap;padding:6px 10px;border:1px solid var(--line-strong);border-radius:var(--radius);background:var(--white);cursor:pointer;font-size:12px;">+ Оплата</button>
@@ -49913,7 +50322,7 @@
             <label style="font-size:11.5px;color:var(--ink-soft);">Канал<select class="cin-channel" style="${inp}">${CERT_CHANNELS.map(c=>`<option>${escapeHtml(c)}</option>`).join('')}</select></label>
             <label style="font-size:11.5px;color:var(--ink-soft);">Вид<select class="cin-type" style="${inp}">${CERT_TYPES.map(c=>`<option>${escapeHtml(c)}</option>`).join('')}</select></label>
             <label style="font-size:11.5px;color:var(--ink-soft);">Тип<select class="cin-purpose" style="${inp}"><option value="sale">Продажа (доход в «Книгу»)</option><option value="marketing">Маркетинг (подарок)</option></select></label>
-            <label class="cin-acc-wrap" style="font-size:11.5px;color:var(--ink-soft);">Способ оплаты<select class="cin-account" style="${inp}">${SALE_PAYMENT_ACCOUNTS.map(a=>`<option>${escapeHtml(a)}</option>`).join('')}</select></label>
+            <label class="cin-acc-wrap" style="font-size:11.5px;color:var(--ink-soft);">Способ оплаты<select class="cin-account" style="${inp}">${SALE_PAYMENT_ACCOUNTS.map(a=>`<option value="${escapeHtml(a)}">${escapeHtml(accLabel(a))}</option>`).join('')}</select></label>
           </div>
           <div style="font-size:11px;color:var(--ink-soft);margin-top:6px;">Если сертификат продали давно и деньги уже есть в «Книге» — выберите дату продажи; при «Продаже» доход добавится в «Книгу» на эту дату. Фото чека и остальное можно дописать потом в «Сертификатах».</div>
           <div class="cin-err" style="font-size:11.5px;color:var(--status-red);margin-top:4px;"></div>
