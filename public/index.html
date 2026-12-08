@@ -10545,6 +10545,7 @@
     add('cash-close', '🌙 Закрыть смену', v('cashbox') && ['hostess','admin','owner','assistant'].includes(role));
     add('event', '➕ Мероприятие на сегодня', !['hostess'].includes(role));
     add('lead', '⚡ Заявка', typeof qlRoleAllowed === 'function' && qlRoleAllowed(role));
+    add('evimport', '📥 Мероприятия из файла', ['owner','admin','assistant','manager'].includes(role));
     add('income', '➕ Доход', v('book'));
     add('expense', '➖ Расход', v('book') && role !== 'hostess');
     add('cert', '🎁 Продать сертификат', v('certificates'));
@@ -10578,6 +10579,7 @@
       case 'mysalary': go('analytics'); break;
       case 'myorders': go('my-orders'); break;
       case 'lead': if(typeof openQuickLead === 'function') openQuickLead(); break;
+      case 'evimport': requireUnlock(()=> evImportPick()); break;
       case 'missing': case 'report': state.modal = {type:'missing-reports'}; render(); break;
       case 'event': {
         const sp = state.activeSpaceId && state.activeSpaceId !== 'all' ? state.activeSpaceId : state.spaces[0].id;
@@ -10590,6 +10592,104 @@
     }
   }
 
+  // ===== 📥 загрузка мероприятий из файла (.json от Claude / из таблицы) =====
+  // формат: { kind:'sp-events', catalog:[{title, hosts, duration?, like?}], events:[{date,time,space,title,host,duration?,status?}] }
+  // новые названия добавляются в каталог МК (цена/группа — как у «like»), повторы (дата+время+зал+название) пропускаются
+  function evImportPick(){
+    const inp = document.createElement('input'); inp.type = 'file'; inp.accept = '.json,application/json';
+    inp.onchange = async ()=>{ const f = inp.files && inp.files[0]; if(!f) return;
+      try{ const data = JSON.parse(await f.text()); evImportPreview(data, f.name); }
+      catch(e){ showGapWarningBanner('Не удалось прочитать файл — нужен .json с мероприятиями.'); } };
+    inp.click();
+  }
+  function evImportSpaceId(name){
+    const k = String(name||'').trim().toLowerCase(); if(!k) return '';
+    const sp = (state.spaces||[]).find(x=> String(x.name||'').toLowerCase() === k || x.id === name) || (state.spaces||[]).find(x=> String(x.name||'').toLowerCase().startsWith(k.slice(0,5)));
+    return sp ? sp.id : '';
+  }
+  function evImportPlan(data){
+    const evs = Array.isArray(data && data.events) ? data.events : [];
+    const cat = Array.isArray(data && data.catalog) ? data.catalog : [];
+    const rows = evs.map((x, i)=>{
+      const spaceId = evImportSpaceId(x.space); const title = String(x.title||'').trim(); const time = String(x.time||'').slice(0,5);
+      let err = '';
+      if(!/^\d{4}-\d\d-\d\d$/.test(String(x.date||''))) err = 'нет даты'; else if(!/^\d\d:\d\d$/.test(time)) err = 'нет времени'; else if(!spaceId) err = 'зал «' + (x.space||'') + '» не найден'; else if(!title) err = 'нет названия';
+      const dup = !err && (state.events||[]).some(e=> e && e.date === x.date && String(e.time||'').slice(0,5) === time && e.spaceId === spaceId && normName(e.title) === normName(title) && e.status !== 'cancelled');
+      return { i, x, spaceId, title, time, host: String(x.host||'').trim(), err, dup };
+    });
+    const known = new Set(eventCatalogList().map(c=> normName(c.title)));
+    const newTitles = [...new Set(rows.filter(r=> !r.err && !known.has(normName(r.title))).map(r=> r.title))];
+    return { rows, cat, newTitles };
+  }
+  function evImportPreview(data, fname){
+    const P = evImportPlan(data);
+    if(!P.rows.length){ showGapWarningBanner('В файле нет мероприятий.'); return; }
+    document.querySelectorAll('#evimp-ov').forEach(x=> x.remove());
+    const ov = document.createElement('div'); ov.id = 'evimp-ov'; ov.className = 'ts-overlay'; document.body.appendChild(ov);
+    const ok = P.rows.filter(r=> !r.err && !r.dup);
+    const DOW = ['вс','пн','вт','ср','чт','пт','сб'];
+    ov.innerHTML = `<div class="modal" style="max-width:640px;"><div class="modal-head"><h3>📥 Мероприятия из файла</h3><button class="modal-close" data-x>×</button></div>
+      <div class="modal-body">
+        <div style="font-size:12.5px;color:var(--ink-soft);margin-top:-6px;">${escapeHtml(fname||'')} · в файле ${P.rows.length} · будет добавлено <b style="color:var(--ink);">${ok.length}</b>${P.rows.length - ok.length ? ' · пропущено ' + (P.rows.length - ok.length) : ''}</div>
+        ${P.newTitles.length ? `<div style="background:#FFF6D6;border:1px solid #E9D98A;border-radius:10px;padding:8px 12px;margin:10px 0;font-size:13px;"><b>Новые названия — добавятся в каталог мастер-классов:</b><br>${P.newTitles.map(t=> '• ' + escapeHtml(t)).join('<br>')}<div style="font-size:11.5px;color:var(--ink-soft);margin-top:4px;">Цену, себестоимость и длительность потом можно поправить в каталоге МК.</div></div>` : ''}
+        <div style="max-height:46vh;overflow:auto;border:1px solid var(--line);border-radius:10px;">
+          ${P.rows.map(r=>{ const d = r.x.date ? parseDate(r.x.date) : null; const sp = getSpace(r.spaceId) || {};
+            return `<div style="display:flex;gap:10px;padding:6px 10px;border-bottom:1px solid var(--line);font-size:13px;${r.err || r.dup ? 'opacity:.55;' : ''}">
+              <span style="width:92px;flex-shrink:0;">${d ? d.getDate() + ' ' + MONTHS_GEN[d.getMonth()] + ', ' + DOW[d.getDay()] : '—'}</span><span style="width:44px;">${escapeHtml(r.time)}</span>
+              <span style="flex:1;"><b>${escapeHtml(r.title)}</b><br><span style="color:var(--ink-soft);font-size:12px;">${escapeHtml(sp.name||r.x.space||'')} · ${r.host ? escapeHtml(r.host) : '<span style="color:var(--danger);">без мастера</span>'}</span></span>
+              <span style="font-size:12px;${r.err ? 'color:var(--danger);' : r.dup ? 'color:var(--ink-soft);' : 'color:#2E7D32;'}">${r.err ? '✕ ' + escapeHtml(r.err) : r.dup ? 'уже есть' : '＋ новое'}</span></div>`; }).join('')}
+        </div>
+        <div class="modal-actions"><span></span><div style="display:flex;gap:8px;"><button class="btn btn-ghost" data-x>Отмена</button><button class="btn btn-primary" id="evimp-go" ${ok.length ? '' : 'disabled'}>Добавить ${ok.length}</button></div></div>
+      </div></div>`;
+    ov.querySelectorAll('[data-x]').forEach(b=> b.onclick = ()=> ov.remove());
+    ov.onclick = (e)=>{ if(e.target === ov) ov.remove(); };
+    ov.querySelector('#evimp-go').onclick = async (ev)=>{
+      const btn = ev.currentTarget; btn.disabled = true; btn.textContent = '⏳ Сохраняю…';
+      try{ const n = await evImportApply(data); ov.remove(); showToast('📥 Добавлено мероприятий: ' + n); render(); }
+      catch(e){ console.error(e); btn.disabled = false; btn.textContent = 'Повторить'; showGapWarningBanner('Не удалось сохранить — проверьте интернет и нажмите ещё раз.'); }
+    };
+  }
+  async function evImportApply(data){
+    const P = evImportPlan(data);
+    const rows = P.rows.filter(r=> !r.err && !r.dup);
+    // 1) новые названия → каталог МК, виды мероприятий (длительность), мастера
+    let catCh = false, typesCh = false, hostsCh = false;
+    state.eventCatalog = Array.isArray(state.eventCatalog) && state.eventCatalog.length ? state.eventCatalog : eventCatalogList().map(c=> ({ ...c }));
+    const typeDur = (t)=>{ const x = (state.eventTypes||[]).find(y=> normName(y.name) === normName(t)); return x && Number(x.duration) || 0; };
+    P.newTitles.forEach(title=>{
+      const spec = P.cat.find(c=> normName(c.title) === normName(title)) || {};
+      const like = spec.like ? eventCatalogList().find(c=> normName(c.title) === normName(spec.like)) : null;
+      const hosts = [...new Set([...(Array.isArray(spec.hosts) ? spec.hosts : []), ...P.rows.filter(r=> !r.err && r.title === title && r.host).map(r=> r.host)].map(h=> String(h).trim()).filter(Boolean))];
+      state.eventCatalog.push({ title, hosts: hosts.length ? hosts : ((like && like.hosts) || []).slice(), cost: spec.cost ?? null, price: spec.price ?? (like ? like.price ?? null : null), group: (like && like.group) || (typeof ecGuessGroup === 'function' ? ecGuessGroup(title) : '') });
+      catCh = true;
+      const dur = Number(spec.duration) || (spec.like ? typeDur(spec.like) : 0) || 90;
+      state.eventTypes = state.eventTypes || [];
+      if(!state.eventTypes.some(y=> normName(y.name) === normName(title))){ state.eventTypes.push({ name: title, duration: dur, materialRules: [] }); typesCh = true; }
+    });
+    // мастера, которых нет в каталоге у названия, — добавляем к нему (иначе карточка ругается на ведущего)
+    rows.forEach(r=>{ if(!r.host) return; const c = state.eventCatalog.find(x=> normName(x.title) === normName(r.title)); if(c && !(c.hosts||[]).some(h=> normName(h) === normName(r.host))){ c.hosts = [...(c.hosts||[]), r.host]; catCh = true; } });
+    const lc = new Set((state.hostsList||[]).map(h=> normName(h)));
+    const addH = [...new Set(rows.map(r=> r.host).filter(h=> h && !lc.has(normName(h))))];
+    if(addH.length){ state.hostsList = [...(state.hostsList||[]), ...addH]; hostsCh = true; }
+    // 2) мероприятия
+    const who = (()=>{ try{ return feedWho(); }catch(e){ return ''; } })();
+    const newIds = new Set();
+    rows.forEach(r=>{
+      const dur = Number(r.x.duration) || typeDur(r.title) || 90;
+      state.events.push({ id: uid(), spaceId: r.spaceId, date: r.x.date, time: r.time, duration: dur, guests: null, itemsCount: null, itemsCountAuto: true, masterPay: null, masterPayAuto: true, additionalHosts: [],
+        guestName: '', price: null, agreedPrice: null, materialsItems: [], pickupItems: [], payments: [], title: r.title, product: '', host: r.host, dishes: '', dishesWasher: '', rentalBefore: 0, rentalAfter: 0,
+        payerType: 'individual', companyName: '', documents: { contract:false, paymentOrder:false, act:false }, masterReport: null, notes: String(r.x.notes||''), availableMasters: [],
+        status: ['confirmed','tentative','offsite','slot','marketing'].includes(r.x.status) ? r.x.status : 'confirmed', createdBy: who, createdAt: new Date().toISOString(), importedFrom: 'file' });
+      newIds.add(state.events[state.events.length - 1].id);
+    });
+    if(typesCh) await saveEventTypes();
+    if(hostsCh) await saveHostsList();
+    if(catCh) await saveEventCatalog();
+    try{ state.events.forEach(ev=>{ if(newIds.has(ev.id)) applyCatalogCostToEvent(ev); }); }catch(e){}
+    await saveEvents();
+    try{ recordAction('Загружены мероприятия из файла: ' + rows.length, P.newTitles.length ? 'новые названия: ' + P.newTitles.join(', ') : ''); }catch(e){}
+    return rows.length;
+  }
   // ===== Напоминания по деньгам и работе с гостями =====
   function computeReminders(){
     const role = state.currentRole;
@@ -44309,8 +44409,10 @@
     const can = aclUrgentCanCreate();
     if(!list.length && !can) return '';
     const left = list.filter(t=> !t.done).length;
+    const fk = aclFoldKey('urgent', ds, 'urgent');
+    if(list.length && !left && !aclFoldOpen(fk)) return aclFoldedHtml('🔥', 'Срочные задачи', list.length, list.length, fk);
     return `<div class="acl-block" style="border:2px solid ${left ? '#E53935' : '#E8C9BF'};${left ? 'box-shadow:0 0 0 4px rgba(229,57,53,.08);' : ''}">
-      <div class="acl-block-h" style="color:${left ? '#C62828' : 'inherit'};">🔥 Срочные задачи <span class="acl-sub">${list.length ? (list.length - left) + '/' + list.length : 'нет'}</span>
+      <div class="acl-block-h" style="color:${left ? '#C62828' : 'inherit'};">🔥 Срочные задачи <span class="acl-sub">${list.length ? (list.length - left) + '/' + list.length : 'нет'}</span>${list.length && !left ? aclFoldBtnHtml(fk) : ''}
         ${can ? `<button class="acl-mini-btn" data-acl-urg-new="${escapeHtml(ds)}" style="margin-left:auto;border-color:#E53935;color:#C62828;font-weight:700;">＋ Срочная задача</button>` : ''}</div>
       ${list.length ? list.map(aclRowHtml).join('') : `<div class="acl-sub" style="padding:6px 0;">Срочных задач на этот день нет. Поставить может любой сотрудник, кроме мастеров.</div>`}
     </div>`;
@@ -44458,6 +44560,14 @@
       ${tab === 'control' ? aclControlHtml(list) : aclDayHtml(ds, list)}
     </div>`;
   }
+  // ✅ блок, где всё выполнено, сворачивается в одну строку; развернуть/свернуть — по клику (помним на этот день)
+  function aclFoldKey(list, ds, key){ return list + '|' + ds + '|' + key; }
+  function aclFoldOpen(k){ return !!(state.aclUnfold && state.aclUnfold[k]); }
+  function aclFoldedHtml(icon, label, d, n, k){
+    return `<div class="acl-block acl-folded" data-acl-unfold="${escapeHtml(k)}" title="Нажмите, чтобы развернуть" style="cursor:pointer;background:#EEF3E2;border-color:#B9C79A;padding-top:10px;padding-bottom:10px;">
+      <div class="acl-block-h" style="margin:0;color:#4E5E2E;">${icon} ${escapeHtml(label)} <span class="acl-sub" style="color:#4E5E2E;font-weight:700;">✓ ${d}/${n} — всё выполнено</span><span style="margin-left:auto;font-size:12.5px;font-weight:600;color:#4E5E2E;">развернуть ▾</span></div></div>`;
+  }
+  function aclFoldBtnHtml(k){ return `<button type="button" class="acl-mini-btn" data-acl-fold="${escapeHtml(k)}" title="Свернуть выполненный блок">свернуть ▴</button>`; }
   function aclDayHtml(ds, list){
     const ts = aclTasks(ds, list); const s = aclStats(ds, list); const people = aclShiftPeople(ds, list); const f = state.aclForm || {};
     const pct = s.total ? Math.round(s.done / s.total * 100) : 0;
@@ -44470,7 +44580,10 @@
         const evs = aclDayEvents(ds);
         inner = evs.length ? evs.map(e=>{ const sp = getSpace(e.spaceId) || {}; const el = list.filter(t=> t.eventId === e.id); if(!el.length) return '';
           const d = el.filter(t=> t.done).length;
-          return `<div class="acl-ev"><div class="acl-ev-h">🕒 ${escapeHtml(aclEvTimeFull(e))} · ${escapeHtml(sp.name||'')} · «${escapeHtml(e.title||'МК')}»${aclHostsOf(e).length ? ' · ' + escapeHtml(aclHostsOf(e).join(', ')) : ''} <span class="acl-sub">${d}/${el.length}</span></div>${eventSpecLineHtml(e, 'acl-sub')}${aclDecorLine(e)}${el.map(aclRowHtml).join('')}</div>`; }).join('')
+          const evHead = `🕒 ${escapeHtml(aclEvTimeFull(e))} · ${escapeHtml(sp.name||'')} · «${escapeHtml(e.title||'МК')}»${aclHostsOf(e).length ? ' · ' + escapeHtml(aclHostsOf(e).join(', ')) : ''}`;
+          const efk = aclFoldKey(state.aclList || 'admin', ds, 'ev:' + e.id); const evDone = d === el.length;
+          if(evDone && !aclFoldOpen(efk)) return `<div class="acl-ev acl-folded" data-acl-unfold="${escapeHtml(efk)}" title="Нажмите, чтобы развернуть" style="cursor:pointer;border-left-color:#8FA35C;background:#F3F6EA;border-radius:0 8px 8px 0;padding:6px 10px;"><div class="acl-ev-h" style="margin:0;display:flex;gap:8px;align-items:baseline;color:#4E5E2E;">${evHead} <span class="acl-sub" style="color:#4E5E2E;font-weight:700;">✓ ${d}/${el.length}</span><span style="margin-left:auto;font-size:12px;white-space:nowrap;">развернуть ▾</span></div></div>`;
+          return `<div class="acl-ev"><div class="acl-ev-h">${evHead} <span class="acl-sub">${d}/${el.length}</span>${evDone ? ' ' + aclFoldBtnHtml(efk) : ''}</div>${eventSpecLineHtml(e, 'acl-sub')}${aclDecorLine(e)}${el.map(aclRowHtml).join('')}</div>`; }).join('')
           : `<div class="acl-sub" style="padding:6px 0;">В этот день нет мастер-классов в Художественной, Мастерской и Лектории.</div>`;
         if(aclCanEdit()) inner = (f.type === 'decor' ? aclDecorForm() : `<button type="button" class="acl-mini-btn" data-acl-decor-edit style="margin:2px 0 6px;">🧺 Скатерти и фартуки — правило и исключения</button>`) + inner;
       } else inner = list.sort((a,c)=> aclDueMin(a) - aclDueMin(c)).map(aclRowHtml).join('');
@@ -44484,7 +44597,10 @@
           <span style="font-size:12.5px;">Удалить блок «${escapeHtml(b.label)}» со всеми задачами с ${escapeHtml(aclDateText(ds))}? Прошлые дни останутся как были.</span>
           <button class="btn btn-primary acl-mini" data-acl-bdel-do="${b.key}" style="background:var(--danger);border-color:var(--danger);">Удалить блок</button>
           <button class="btn btn-ghost acl-mini" data-acl-cancel>Отмена</button></div>` : '';
-      return `<div class="acl-block"><div class="acl-block-h">${b.icon} ${escapeHtml(b.label)} <span class="acl-sub">${list.length ? d + '/' + list.length : 'пусто'}</span>${delBtn}</div>${delBox}${inner}${addBtn}</div>`;
+      const fk = aclFoldKey(state.aclList || 'admin', ds, b.key); const allDone = list.length && d === list.length;
+      const formHere = f && f.block === b.key && ['add','bdel','bedit'].includes(f.type);
+      if(allDone && !formHere && !aclFoldOpen(fk)) return aclFoldedHtml(b.icon, b.label, d, list.length, fk);
+      return `<div class="acl-block"><div class="acl-block-h">${b.icon} ${escapeHtml(b.label)} <span class="acl-sub">${list.length ? d + '/' + list.length : 'пусто'}</span>${allDone ? aclFoldBtnHtml(fk) : ''}${delBtn}</div>${delBox}${inner}${addBtn}</div>`;
     }).join('');
     return `
       <div class="acl-top">
@@ -44874,6 +44990,8 @@
       if(!b.dataset.sure){ b.dataset.sure = '1'; b.textContent = 'точно удалить? нажмите ещё раз'; return; }
       aclUpsertMark(t, { deleted: true, deletedBy: aclMe(), deletedAt: new Date().toISOString() }); render(); aclQueueSave(); showToast('Срочная задача удалена');
     });
+    $$('[data-acl-unfold]').forEach(b=> b.onclick = (ev)=>{ if(ev.target.closest('button,a,input')) return; state.aclUnfold = { ...(state.aclUnfold||{}), [b.dataset.aclUnfold]: true }; render(); });
+    $$('[data-acl-fold]').forEach(b=> b.onclick = ()=>{ const u = { ...(state.aclUnfold||{}) }; delete u[b.dataset.aclFold]; state.aclUnfold = u; render(); });
     $$('[data-acl-cmtopen]').forEach(b=> b.onclick = ()=>{ state.aclForm = { type:'cmt', id: b.dataset.aclCmtopen }; render(); setTimeout(()=>{ const i = $('#acl-cmt-in'); if(i) i.focus(); }, 30); });
     { const cs = $('[data-acl-cmt-save]'); if(cs){ const send = ()=>{
         const t = aclFindTask(state.aclForm && state.aclForm.id); if(!t) return;
